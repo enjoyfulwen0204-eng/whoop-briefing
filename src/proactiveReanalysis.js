@@ -1,3 +1,4 @@
+import {CATEGORY_FACTOR_KEYS,labelForCategory} from './journal.js';
 /**
  * 使用者回答主動問題之後的重新分析（PA11／PA12／PA13／PA14）。
  *
@@ -43,7 +44,7 @@ const CATEGORY_LABEL = {
 
 function describeAssociation(category, metric, assoc) {
   const metricLabel = METRIC_LABEL[metric] ?? metric;
-  const categoryLabel = CATEGORY_LABEL[category] ?? category;
+  const categoryLabel = CATEGORY_LABEL[category] ?? labelForCategory(category);
   const dir = assoc.pearson === null ? '不明顯' : (assoc.pearson > 0 ? '正向' : '負向');
   const r = assoc.pearson === null ? '不明' : assoc.pearson.toFixed(2);
   return `「${categoryLabel}」與隔天${metricLabel}之間目前觀察到${dir}的關聯`
@@ -188,10 +189,8 @@ export async function reanalyzeAfterAnswer({
 
   let followUpMessage = null;
   if (followUpDecision.decision === 'FOLLOW_UP' && locale) {
-    const factor = ({ late_meal:'lateMeal', late_sleep:'lateSleep', exercise_note:'exercise' })[category]
-      ?? category;
-    const knownFactor = ['alcohol','caffeine','stress','lateMeal','lateSleep','sickness','travel',
-      'exercise','sauna','supplement','medication','flight','location','massage','food','custom'].includes(factor);
+    const factor = CATEGORY_FACTOR_KEYS[category] ?? category;
+    const knownFactor = Object.values(CATEGORY_FACTOR_KEYS).includes(factor);
     const knownMetric = ['hrv','rhr','recovery','respiratory_rate'].includes(metric);
     const quality = ['INSUFFICIENT','LOW_CONFIDENCE','MODERATE','BETTER_SUPPORTED']
       .includes(assoc.data_quality) ? assoc.data_quality : 'INSUFFICIENT';

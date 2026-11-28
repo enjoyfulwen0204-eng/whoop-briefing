@@ -1,3 +1,4 @@
+import {CATEGORY_FACTOR_KEYS} from '../journal.js';
 /** Health answers use computed facts and application-owned templates only.
  * Prompt/context exports remain for compatibility; publication never calls them. */
 
@@ -257,12 +258,8 @@ const PUBLIC_METRICS = new Set([
   'previous_day_strain', 'deep_sleep', 'rem_sleep', 'respiratory_rate',
   'sleep_debt', 'spo2', 'skin_temp', 'current_hr',
 ]);
-const PUBLIC_FACTORS = new Set([
-  'alcohol', 'caffeine', 'stress', 'lateMeal', 'lateSleep', 'sickness',
-  'travel', 'exercise', 'sauna', 'supplement', 'medication', 'flight',
-  'location', 'massage', 'food', 'custom',
-]);
-const factorAlias = { late_meal:'lateMeal', late_sleep:'lateSleep', exercise_note:'exercise' };
+const PUBLIC_FACTORS = new Set(Object.values(CATEGORY_FACTOR_KEYS));
+const factorAlias = CATEGORY_FACTOR_KEYS;
 const metricText = (locale, key) => t(locale,
   PUBLIC_METRICS.has(key) ? `answer.metric.${key}` : 'answer.metricUnknown');
 const factorText = (locale, key) => {

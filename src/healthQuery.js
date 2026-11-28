@@ -1,3 +1,4 @@
+import {JOURNAL_TOPICS} from './journalTopicCatalog.js';
 /**
  * 健康查詢服務（Phase M 的確定性核心）。
  *
@@ -96,7 +97,7 @@ export const READINESS_METRICS = ['sleep_total', 'recovery', 'hrv', 'rhr'];
  */
 const CONTRIBUTOR_CATEGORIES = new Set([
   'alcohol', 'late_sleep', 'stress', 'sickness', 'medication',
-  'late_meal', 'exercise_note', 'caffeine',
+  'late_meal', 'exercise_note', 'caffeine', ...JOURNAL_TOPICS,
 ]);
 const fmtOf = (m, v) => {
   const f = INSIGHT_LABELS[m]?.fmt;

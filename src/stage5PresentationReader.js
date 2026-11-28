@@ -1,3 +1,4 @@
+import {CATEGORY_FACTOR_KEYS} from './journal.js';
 import {createPhase4Foundation} from './phase4Foundation.js';
 import {isApprovedStage7Three} from './stage7Cohort.js';
 import {t,formatNumber} from './localization.js';
@@ -8,7 +9,7 @@ const COPY={
  vi:{title:'🔎 Phân tích sức khỏe cá nhân',provenance:'Nguồn: phân tích SHADOW Giai đoạn 5; màn hình này không bật tính toán LIVE.',empty:'Chưa có phân tích đủ điều kiện đã được xác minh. Phân tích có thể đang cập nhật hoặc chưa đủ bằng chứng. Không có kết quả không có nghĩa là không có thay đổi sức khỏe.',unavailable:'Hiện chưa thể xem phân tích này. Vui lòng thử lại sau.',association:'Mối liên hệ quan sát, không phải quan hệ nhân quả.',episodes:'📈 Thay đổi có bằng chứng',evidence:'🧾 Bằng chứng phân tích',asof:'Thời điểm truy vấn',period:'Khoảng dữ liệu nguồn',samples:'Số mẫu',current:'Giá trị hiện tại',baseline:'Khoảng 50% giữa của dữ liệu nền cá nhân',delta:'Chênh lệch so với dữ liệu nền',groups:'Có ghi nhận / xác nhận không xảy ra',sources:'Nguồn WHOOP và nhật ký bạn đã ghi rõ',details:'🧾 Xem bằng chứng: /evidence phase4',summary:'🔎 Xem phân tích: /insights phase4',limited:'Chất lượng dữ liệu hạn chế',available:'Chất lượng dữ liệu đủ điều kiện'},
 };
 const METRICS=new Set(['recovery_score','hrv','rhr','sleep_performance','sleep_duration_minutes','sleep_efficiency','respiratory_rate','cycle_strain']);
-const FACTORS={alcohol:'alcohol',caffeine:'caffeine',stress:'stress',late_meal:'lateMeal',late_sleep:'lateSleep',sickness:'sickness',travel:'travel',exercise_note:'exercise',sauna:'sauna',supplement:'supplement',medication:'medication',flight:'flight',location:'location',massage:'massage',food:'food',custom:'custom'};
+const FACTORS=CATEGORY_FACTOR_KEYS;
 const command=text=>/^\/(insights|evidence)(?:@[a-z0-9_]+)?\s+phase4\s*$/iu.exec(String(text??'').trim());
 export const isStage5PresentationCommand=text=>/^\/(insights|evidence)(?:@[a-z0-9_]+)?\s+phase4(?:\s|$)/iu.test(String(text??'').trim());
 export const stage5PresentationUnavailable=locale=>(COPY[locale]??COPY.en).unavailable;

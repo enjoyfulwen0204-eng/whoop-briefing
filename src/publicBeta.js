@@ -1,3 +1,4 @@
+import {CATEGORY_FACTOR_KEYS} from './journal.js';
 import {createStage6CapacityWorker} from './stage6CapacityRuntime.js';
 import { requireUserId } from './userContext.js';
 import { requirePhase4Keys } from './phase4Keys.js';
@@ -33,10 +34,7 @@ export function authorizePublicBetaRuntime({ executionMode } = {}) {
 
 const approvedMetrics = new Set(['recovery_score','hrv','rhr','sleep_performance',
   'sleep_duration_minutes','sleep_efficiency','respiratory_rate','cycle_strain']);
-const factorKeys = Object.freeze({ alcohol:'alcohol',caffeine:'caffeine',stress:'stress',
-  late_meal:'lateMeal',late_sleep:'lateSleep',sickness:'sickness',travel:'travel',
-  exercise_note:'exercise',sauna:'sauna',supplement:'supplement',medication:'medication',
-  flight:'flight',location:'location',massage:'massage',food:'food',custom:'custom' });
+const factorKeys=CATEGORY_FACTOR_KEYS;
 function localizedAssociation(locale, insight) {
   const claim = insight.claim.trim();
   const supported = /^(.*?) has been repeatedly associated in your data with (higher|lower) ([a-z_]+)\.$/.exec(claim);

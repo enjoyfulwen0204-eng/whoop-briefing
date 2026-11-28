@@ -1,3 +1,4 @@
+import {journalTopicClarification} from '../journalTopicCatalog.js';
 import {evaluateEvening} from '../predictionNotification.js';
 import {latestMemory,renderMemory} from '../associationMemory.js';
 /**
@@ -8,7 +9,7 @@ import {latestMemory,renderMemory} from '../associationMemory.js';
  */
 
 import { buildDataQualityReport, renderDataQuality, renderMissingScopes } from '../dataQuality.js';
-import { parseLogCommand, saveEvent, describeEvent, labelForCategory, CATEGORIES } from '../journal.js';
+import { parseLogCommand, saveEvent, describeEvent, labelForCategory, CATEGORIES, CATEGORY_FACTOR_KEYS } from '../journal.js';
 import { costSummary, renderCost } from '../usage.js';
 import { getEvidence, renderEvidence } from '../evidence.js';
 import { scorecard } from '../prediction.js';
@@ -87,6 +88,7 @@ export function startText(report, locale = 'zh-TW') {
  */
 export async function handleLog({ db, userId, argsText, rawText, timezone, now, coach, parseNatural, locale = 'zh-TW' }) {
   const parsed = parseLogCommand(`/log ${argsText}`, { now, timezone });
+  if(parsed.error==='topic_detail_required')return journalTopicClarification(parsed.category,locale);
 
   if (parsed.ok) {
     const saved = await saveEvent(db, userId, parsed.event, { now, timezone });
@@ -191,9 +193,8 @@ export async function renderProactiveStatusLines({ db, userId, timezone, rows = 
     ];
     const openQuestion = await db.getOpenPendingQuestion(userId, { now }).catch(() => null);
     const factor = openQuestion?.context?.category;
-    const normalized = ({ late_meal:'lateMeal', late_sleep:'lateSleep', exercise_note:'exercise' })[factor] ?? factor;
-    const allowed = new Set(['alcohol','caffeine','stress','lateMeal','lateSleep','sickness',
-      'travel','exercise','sauna','supplement','medication','flight','location','massage','food','custom']);
+    const normalized = CATEGORY_FACTOR_KEYS[factor] ?? factor;
+    const allowed = new Set(Object.values(CATEGORY_FACTOR_KEYS));
     lines.push(openQuestion ? t(locale, 'bot.status.pendingYes', {
       factor: t(locale, `factor.${allowed.has(normalized) ? normalized : 'custom'}`),
     }) : t(locale, 'bot.status.pendingNo'));

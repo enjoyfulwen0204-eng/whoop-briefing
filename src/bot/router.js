@@ -1,3 +1,4 @@
+import {journalTopicInText,journalTopicClarification,JOURNAL_TOPIC_ALIASES} from '../journalTopicCatalog.js';
 import {checkAiBudget,AI_CAP_COPY} from '../aiMonthlyBudget.js';
 import {isStage5PresentationCommand,stage5PresentationUnavailable,stage5PresentationHelp} from '../stage5PresentationReader.js';
 import {selfQueryPerspective} from '../scopedHealthContext.js';
@@ -58,8 +59,7 @@ export const JOURNAL_SYSTEM_PROMPT = `你要把使用者用自然語言講的一
 {"category":"<類別>","subtype":"<子類或 null>","numeric_value":<數字或 null>,"unit":"<單位或 null>","date_explicit":<true 或 false>,"day_offset":<0 表示今天、-1 表示昨天、-2 表示前天>,"confidence":<0 到 1>}
 
 category 只能是下列其中一個：
-alcohol, caffeine, late_meal, supplement, medication, sickness, stress,
-travel, flight, location, late_sleep, exercise_note, sauna, massage, food, custom
+${CATEGORIES.join(', ')}
 
 格式裡還有四個判斷句意的欄位（全部必填）：
 {"asserted":<true/false>,"negated":<true/false>,"hypothetical":<true/false>,"about_self":<true/false>,"time_precision":"now|time|date|unknown"}
@@ -349,6 +349,16 @@ export function looksLikeJournal(text) {
   //「我今天壓力很大」都是清楚的個人陳述，卻因為詞表沒收錄而完全不會被記錄。
   // 補齊之後仍然安全：問句在上面已經被排除，而寫入本身還要過
   // journalAuthorization 的兩道關卡。
+  if(/^(?:why|how|what|when|where|which|can|could|should|is|are|do|does|did)\b|^(?:tại sao|vì sao|thế nào|làm sao|khi nào|có phải|liệu)\b/iu.test(t.trim()))return false;
+  const topic=journalTopicInText(t);
+  if(topic){
+    // A bare habit name or a self report is a journal statement. Merely
+    // mentioning a habit in an article or a question is not an instruction.
+    const value=t.trim().replace(/[。.!！]+$/u,'');
+    if(journalTopicInText(value)===topic&&(/^(?:我|今天|昨天|昨晚|剛剛|早上|晚上|有|做了|睡前)/u.test(value)
+      ||/^(?:i\b|we\b|tôi\b|mình\b|hôm nay\b|hôm qua\b|tối qua\b)/iu.test(value)
+      ||Object.values(JOURNAL_TOPIC_ALIASES).flat().some(alias=>value.toLowerCase()===alias.toLowerCase())))return true;
+  }
   return /(喝|吃|飛|睡|熬夜|晚睡|生病|不舒服|感冒|發燒|壓力|按摩|三溫暖|旅行|出差|加班|宵夜|運動|重訓|跑步|訓練|健身|咖啡)/.test(t);
 }
 
@@ -717,6 +727,7 @@ export function createRouter({
           event: describeEvent(saved.event, locale),
         });
       }
+      if(nat.reason==='veto_topic_detail_required')return journalTopicClarification(journalTopicInText(text),locale);
       // 解析不出來就往下走，當成一般問題
     }
 
@@ -980,7 +991,7 @@ export function createRouter({
       log.warn('journal_recall_failed', { error: describeError(err) });
     }
     // 問的是哪一類（認不出來就全部列出）
-    const topic = detectTopic(text);
+    const topic = journalTopicInText(text) ?? detectTopic(text);
     const matched = topic ? events.filter((e) => e.category === topic) : events;
     if (matched.length) {
       const names = [...new Set(matched.map((e) => labelForCategory(e.category, locale)))].join('、');

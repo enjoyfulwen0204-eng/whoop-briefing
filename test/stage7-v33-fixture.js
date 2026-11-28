@@ -3,9 +3,7 @@
  * Test-only authority. Callers cannot supply a database, URL, client, transport,
  * binding or credentials. Each invocation owns a fresh in-memory fixture. */
 import {createSchemaTransitionRuntimeProfile,SCHEMA_TRANSITION_PROFILE} from '../src/schemaTransitionProfile.js';
-import { randomUUID } from 'node:crypto';
-import Database from 'libsql';
-import { Sqlite3Client, Sqlite3Transaction } from '@libsql/client/sqlite3';
+import {createNodeSqliteMemoryClient} from './nativeSqliteFixture.js';
 import { composeDb } from '../src/db.js';
 import { fixtureKeys } from './localDb.js';
 import { buildPhase4Core, fail } from '../src/phase4Core.js';
@@ -16,28 +14,15 @@ export async function syntheticStage7V33Fixture(t,options={}) {
   const {now=()=>new Date('2026-09-19T00:00:00.000Z'),targetVersion=33,ownedConnection=false}=options;
   if(typeof ownedConnection!=='boolean')fail('SYNTHETIC_FIXTURE_EXTERNAL_INPUT_FORBIDDEN');
   if(![33,34,35].includes(targetVersion))fail('SYNTHETIC_FIXTURE_VERSION_INVALID');
-  // This synthetic authority owns one native in-memory connection. Use the
-  // installed driver's SQL executor and transaction implementation on that
-  // connection. Application processing serializes root transactions. The
-  // driver's normal rotating-connection lifecycle is probed separately.
-  const collectStatements=async()=>{
-    global.gc?.();await new Promise(resolve=>setImmediate(resolve));
-    await new Promise(resolve=>setImmediate(resolve));
-  };
+  // Own one Node SQLite memory connection while retaining the installed
+  // libsql SQL executor and transaction implementation. Processing serializes
+  // root transactions; production/owned-file driver tests remain separate.
   let db;
   if(ownedConnection)fail('SYNTHETIC_V33_OWNED_OPTION_UNSUPPORTED');
-  const uri=`file:p4-${randomUUID()}?mode=memory&cache=shared`,anchor=new Database(uri);
-  const client=new Sqlite3Client(uri,{},anchor,'number');
-  client.transaction=async(mode='write')=>{
-    await client.execute(mode==='write'?'BEGIN IMMEDIATE':mode==='read'?'BEGIN DEFERRED':'BEGIN');
-    return new Sqlite3Transaction(anchor,'number');
-  };
+  const {client}=createNodeSqliteMemoryClient();
   const runtimeProfile=createSchemaTransitionRuntimeProfile({environment:{PHASE4_EXECUTION_PROFILE:SCHEMA_TRANSITION_PROFILE},keys:fixtureKeys});
   db=composeDb(client,{phase4Keys:fixtureKeys,runtimeProfile});
-  t.after(async()=>{
-    await collectStatements();db.close();
-    await collectStatements();
-  });
+  t.after(()=>db.close());
   if((await db.raw.execute('PRAGMA database_list')).rows.some(r=>r.file!==''))fail('SYNTHETIC_DATABASE_NOT_MEMORY');
   await db.migrate({targetVersion:33});
   const connection=db.raw;

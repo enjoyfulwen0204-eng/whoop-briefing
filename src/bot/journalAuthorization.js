@@ -1,3 +1,4 @@
+import {JOURNAL_TOPIC_ALIASES,journalTopicInText,journalTopicEvidence} from '../journalTopicCatalog.js';
 /**
  * 寫入個人健康紀錄的授權（兩道獨立的關卡）。
  *
@@ -100,6 +101,12 @@ const CATEGORY_CUES = {
   custom: /(.)/g,
 };
 
+// Include the same explicit multilingual vocabulary used by the journal parser.
+for(const [category,aliases] of Object.entries(JOURNAL_TOPIC_ALIASES)){
+  const escaped=aliases.map(alias=>alias.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|');
+  CATEGORY_CUES[category]=new RegExp([CATEGORY_CUES[category]?.source,escaped].filter(Boolean).join('|'),'giu');
+}
+
 /**
  * 原文最像哪一個類別？
  *
@@ -112,8 +119,9 @@ const HINT_ORDER = ['alcohol', 'late_sleep', 'exercise_note', 'stress', 'caffein
 
 export function categoryHintOf(text) {
   const t = String(text ?? '');
+  const topic=journalTopicInText(t);if(topic)return topic;
   for (const key of HINT_ORDER) {
-    const re = new RegExp(CATEGORY_CUES[key].source);
+    const re = new RegExp(CATEGORY_CUES[key].source,'iu');
     if (re.test(t)) return key;
   }
   return null;
@@ -179,6 +187,14 @@ export function rawTextVeto({ text, category, subjectEstablished = false }) {
   const t = String(text ?? '');
   const cues = [];
   if (!t.trim()) return { vetoed: true, reason: 'empty_text', cues };
+  if(category&&!journalTopicEvidence(t,category))return {vetoed:true,reason:'topic_detail_required',cues};
+  if(/^(?:why|how|what|when|where|which|can|could|should|is|are|do|does|did|have|has)\b|^(?:tại sao|vì sao|thế nào|làm sao|khi nào|có phải|liệu)(?:\s|$)|(?:không|khong)\s*\?$/iu.test(t.trim()))return {vetoed:true,reason:'uncertain_occurrence',cues};
+  if(/^(?:(?:my|our)\s+(?:friend|partner|wife|husband|colleague|child|mother|father)|he|she|they)\b|^(?:bạn tôi|bạn của tôi|anh ấy|cô ấy|họ)(?:\s|$)/iu.test(t.trim()))return {vetoed:true,reason:'perspective_third_party',cues};
+  if(/\b(?:read|reading|article|talk|talked|discussion|discussed|learn|learning|learned|write|writing|wrote)\s+(?:an?\s+article\s+)?(?:about|on)\b|đọc (?:bài viết|về)|bài viết về|tìm hiểu về|nói về|討論.{0,12}|文章.{0,12}/iu.test(t))return {vetoed:true,reason:'meta_discussion',cues};
+  // Registered English/Vietnamese statements keep the same source-text veto
+  // as Chinese. Model polarity never overrides an explicit negative or doubt.
+  if(/\b(?:maybe|perhaps|not sure|unsure|do not know|don't know|cannot remember|can't remember)\b|không chắc|khong chac|có lẽ|co le|không nhớ|khong nho/iu.test(t))return {vetoed:true,reason:'uncertain_occurrence',cues};
+  if(/\b(?:if|suppose|supposing|assuming|would)\b|(?:^|\s)(?:nếu|neu|giả sử|gia su)(?:\s|$)/iu.test(t))return {vetoed:true,reason:'hypothetical',cues};
 
   // --- B1. 視角：講別人、或一般性衛教問題 ---
   //
@@ -250,7 +266,7 @@ export function rawTextVeto({ text, category, subjectEstablished = false }) {
 function occurrenceQuestioned(text, category) {
   const cue = CATEGORY_CUES[String(category ?? '')] ?? null;
   if (!cue) return false;
-  const re = new RegExp(cue.source, 'g');
+  const re = new RegExp(cue.source, 'giu');
   let m;
   while ((m = re.exec(text)) !== null) {
     const start = clauseStartBefore(text, m.index);
@@ -288,7 +304,7 @@ function categoryPolarity(text, category) {
   const cue = CATEGORY_CUES[String(category ?? '')] ?? null;
   if (!cue) return { negated: false, doubleNegated: false, conditionalOnCue: false, matchedCue: null };
 
-  const re = new RegExp(cue.source, 'g');
+  const re = new RegExp(cue.source, 'giu');
   let m;
   let sawPositive = false;
   let negatedCue = null;
@@ -304,6 +320,9 @@ function categoryPolarity(text, category) {
     const clauseStart = clauseStartBefore(text, start);
     const window = text.slice(Math.max(clauseStart, start - NEG_WINDOW), start);
     let negCount = (window.match(NEGATORS) ?? []).length;
+    const languageWindow=text.slice(Math.max(clauseStart,start-45),start);
+    if(/\b(?:no|not|never|without|didn['’]t|don['’]t|haven['’]t)\s+(?:(?:have|had|do|did|take|took|any|a|an|use|used|drink|drank|practice|go)\s+){0,3}$/iu.test(languageWindow)
+      ||/(?:không|chưa|khong|chua)(?:\s+(?:có|co|hề|he))?\s*$/iu.test(languageWindow))negCount=Math.max(1,negCount);
     // 緊貼線索詞的「不」（「我不喝酒」）也算一次否定。
     const near = text.slice(Math.max(clauseStart, start - BARE_NEG_WINDOW), start);
     if (negCount === 0 && BARE_NEG.test(near)) negCount = 1;

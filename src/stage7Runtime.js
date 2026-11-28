@@ -102,7 +102,7 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
    return {...reply,text:facts.length?facts.slice(0,10).map(f=>`${f.health_date} · ${labelForCategory(f.category,locale)} · ${f.exposure_state==='CONFIRMED_UNEXPOSED'?c.no:c.yes}`).join('\n'):c.empty};
   }
   const card=await companion.card(actor,row);
-  if(row.state==='COMPLETED'){
+  if(row.state==='COMPLETED'&&card.stage7View!=='DAILY_BATCH'){
    // Inline invitation in the acknowledged Journal confirmation; no extra send.
    const navigation=await coach.issue(actor,{semanticKey:keys.lookup(['coach-after-journal-v1',user.id,row.interaction_id,row.revision])});
    // A single reply may own two callback rows, both bound at the send boundary.

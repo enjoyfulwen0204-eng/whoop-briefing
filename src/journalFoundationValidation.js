@@ -1,3 +1,4 @@
+import {journalTopicEvidence} from './journalTopicCatalog.js';
 import { CATEGORIES, ALIASES, healthDateFor, normalizeChineseNumbers } from './journal.js';
 import { localDate } from './time.js';
 import { canonicalJson } from './phase4EntityStore.js';
@@ -13,6 +14,7 @@ const kinds=['PRESENCE','NUMERIC','ORDINAL','CATEGORICAL','TEXT'];
 const units=Object.freeze({
   alcohol:['drink','standard_drink','cup','ml','g'],caffeine:['mg','cup'],supplement:['mg','g','mcg','IU','ml','tablet','capsule','dose'],
   medication:['mg','g','mcg','IU','ml','tablet','capsule','dose'],late_meal:['g','ml','kcal'],food:['g','ml','kcal'],
+  nap:['minute','hour'],meditation:['minute','hour'],hydration:['ml'],screen_before_bed:['minute','hour'],morning_sunlight:['minute','hour'],cold_shower:['minute','hour'],late_work:['minute','hour'],social:['minute','hour'],big_meal:['g','kcal'],late_sweets:['g','kcal'],
   exercise_note:['minute','hour','km','m'],sauna:['minute','hour'],massage:['minute','hour'],flight:['minute','hour'],travel:['minute','hour'],
 });
 const aliases=Object.freeze({drinks:'drink',cups:'cup',minutes:'minute',hours:'hour',tablets:'tablet',capsules:'capsule',doses:'dose'});
@@ -38,13 +40,22 @@ function categoriesIn(text) {
     ||/\b(?:no|without)\s+(?:(?:any|a|one|more)\s+)?drink\b/iu.test(text)
     ||/(?:^|\s)(?:a|one|some|\d+(?:\.\d+)?)\s+drink\b/iu.test(text);
   if(found.has('alcohol')&&!alcoholSpecific&&!drinkNoun)found.delete('alcohol');
+  // A named meal habit is not a second generic food fact. An independent
+  // food mention remains ambiguous and still requires clarification.
+  if(found.has('food')&&['late_meal','big_meal','late_sweets'].some(topic=>found.has(topic))){
+    let remaining=text;
+    for(const topic of ['late_meal','big_meal','late_sweets'])if(found.has(topic))
+      for(const alias of [...factorAliases[topic]].sort((a,b)=>b.length-a.length))remaining=remaining.replace(new RegExp(escapeRegExp(alias),'giu'),' ');
+    if(!factorAliases.food.some(alias=>contains(remaining,alias)))found.delete('food');
+  }
   return found;
 }
 const escapeRegExp=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 function factorClauseNegative(clause,category) {
   return factorAliases[category].some(alias=>{
     const escaped=escapeRegExp(alias).replaceAll(' ','\\s+'),token=/^[a-z_ ]+$/i.test(alias)?`\\b${escaped}\\b`:escaped;
-    return new RegExp(`\\b(?:no|without|never|did\\s+not|didn['’]?t|not\\s+consumed)\\s+(?:(?:any|a|the|more|drink|drank|drinking|consume|consumed|use|used|take|took|had)\\s+){0,3}${token}`,'iu').test(clause)
+    return new RegExp(`(?:^|\\s)(?:không|chưa|khong|chua)(?:\\s+có)?\\s+${token}`,'iu').test(clause)
+      ||new RegExp(`\\b(?:no|without|never|did\\s+not|didn['’]?t|not\\s+consumed)\\s+(?:(?:any|a|the|more|drink|drank|drinking|consume|consumed|use|used|take|took|had)\\s+){0,3}${token}`,'iu').test(clause)
       ||new RegExp(`(?:沒有|没有|沒|没|未|不曾)[\\s喝吃用服攝摄取了]*${token}`,'iu').test(clause);
   });
 }
@@ -52,7 +63,8 @@ function factorClauseAuthoritativeNegative(clause,category) {
   const value=clause.trim().replace(/^[\s:：-]+|[\s:：-]+$/gu,'');
   return factorAliases[category].some(alias=>{
     const escaped=escapeRegExp(alias).replaceAll(' ','\\s+'),token=/^[a-z_ ]+$/i.test(alias)?`\\b${escaped}\\b`:escaped;
-    return new RegExp(`^(?:(?:i|we)\\s+)?(?:(?:no|without)\\s+(?:(?:any|a|the|more)\\s+)?(?:${token})|never\\s+(?:(?:had|have|drank|drink|consumed|consume|used|use|took|take)\\s+)?(?:${token})|(?:did\\s+not|didn['’]?t)\\s+(?:have|drink|consume|use|take)\\s+(?:any\\s+)?(?:${token})|(?:have|had)\\s+no\\s+(?:${token})|not\\s+consumed\\s+(?:${token}))$`,'iu').test(value)
+    return new RegExp(`^(?:(?:tôi|mình)\\s+)?(?:không|chưa|khong|chua)(?:\\s+có)?\\s+${token}$`,'iu').test(value)
+      ||new RegExp(`^(?:(?:i|we)\\s+)?(?:(?:no|without)\\s+(?:(?:any|a|the|more)\\s+)?(?:${token})|never\\s+(?:(?:had|have|drank|drink|consumed|consume|used|use|took|take)\\s+)?(?:${token})|(?:did\\s+not|didn['’]?t)\\s+(?:have|drink|consume|use|take)\\s+(?:any\\s+)?(?:${token})|(?:have|had)\\s+no\\s+(?:${token})|not\\s+consumed\\s+(?:${token}))$`,'iu').test(value)
       ||new RegExp(`^(?:我)?(?:沒有|没有|沒|没|未|不曾)\\s*(?:喝|吃|用|服|攝取|摄取)?(?:了)?\\s*(?:${token})$`,'iu').test(value);
   });
 }
@@ -63,7 +75,9 @@ function factorClausePositive(clause,category,candidate=null) {
   const value=clause.trim().replace(/^[^\p{L}\p{N}_]+|[^\p{L}\p{N}_]+$/gu,'').replace(authorityTemporalSuffix,'').trim();
   return factorAliases[category].some(alias=>{
     const escaped=escapeRegExp(alias).replaceAll(' ','\\s+'),token=/^[a-z_ ]+$/i.test(alias)?`\\b${escaped}\\b`:escaped;
-    if(new RegExp(`^${token}$`,'iu').test(value))return true;
+    if(new RegExp(`^(?:(?:i|we)\\s+)?${token}$`,'iu').test(value))return true;
+    if(new RegExp(`^(?:我)?(?:有|做了|做過|做过)?\\s*${token}(?:了|過|过)?$`,'iu').test(value)
+      ||new RegExp(`^(?:(?:tôi|mình)\\s+)?(?:(?:đã|có)\\s+)?${token}(?:\\s+rồi)?$`,'iu').test(value))return true;
     if(new RegExp(`^(?:(?:i|we)\\s+)?(?:had|have|drank|drink|drinking|consumed|consume|used|use|took|take)\\s+(?:(?:some|a|an|the)\\s+)?${token}$`,'iu').test(value)
       ||new RegExp(`^(?:我)?(?:喝|吃|用|服|攝取|摄取)(?:了)?\\s*${token}$`,'iu').test(value))return true;
     const registeredUnits=(units[category]??[]).flatMap(unit=>[unit,...Object.entries(aliases).filter(([,canonical])=>canonical===unit).map(([source])=>source)]);
@@ -142,6 +156,7 @@ export function validateJournalCandidate(candidate,{sourceText,timezone,now=new 
     if(new Set(c.categoryCandidates).size!==1||c.categoryCandidates[0]!==c.category)return outcome('REQUIRE_CLARIFICATION','AMBIGUOUS_CATEGORY');
   }
   if(!categories.has(c.category))return outcome('REJECT','INVALID_CATEGORY');
+  if(!journalTopicEvidence(sourceText,c.category))return outcome('REQUIRE_CLARIFICATION','TOPIC_DETAIL_REQUIRED');
   if(typeof c.extractionConfidence!=='number'||!Number.isFinite(c.extractionConfidence)||c.extractionConfidence<0||c.extractionConfidence>1)
     return outcome('REJECT','INVALID_CONFIDENCE');
   if(c.extractionConfidence<0.75)return outcome('REQUIRE_CLARIFICATION','LOW_PARSER_CONFIDENCE');

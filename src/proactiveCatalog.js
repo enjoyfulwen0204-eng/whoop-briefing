@@ -1,3 +1,4 @@
+import { JOURNAL_TOPICS, JOURNAL_TOPIC_COPY } from './journalTopicCatalog.js';
 /** Presentation-only copy for established proactive decisions. */
 export const PROACTIVE_CATALOG = Object.freeze({
   'zh-TW': {
@@ -9,6 +10,7 @@ export const PROACTIVE_CATALOG = Object.freeze({
     'proactive.direction.low': '偏低', 'proactive.direction.high': '偏高', 'proactive.direction.flat': '有變化',
     'proactive.level.strong': '，而且幅度不小', 'proactive.level.notable': '',
     'proactive.questionLevel.strong': '了不少', 'proactive.questionLevel.notable': '了一些',
+    ...Object.fromEntries(JOURNAL_TOPICS.map((topic,index)=>['proactive.prompt.'+topic,JOURNAL_TOPIC_COPY['zh-TW'].variants[index][0]])),
     'proactive.prompt.alcohol': '昨天有喝酒嗎？',
     'proactive.prompt.sickness': '最近有沒有不舒服、感冒的感覺？',
     'proactive.prompt.travel': '昨天有搭飛機或跨時區旅行嗎？',
@@ -37,6 +39,7 @@ export const PROACTIVE_CATALOG = Object.freeze({
     'proactive.direction.low': 'lower', 'proactive.direction.high': 'higher', 'proactive.direction.flat': 'different',
     'proactive.level.strong': ' by a noticeable amount', 'proactive.level.notable': '',
     'proactive.questionLevel.strong': ' quite a bit', 'proactive.questionLevel.notable': ' somewhat',
+    ...Object.fromEntries(JOURNAL_TOPICS.map((topic,index)=>['proactive.prompt.'+topic,JOURNAL_TOPIC_COPY['en'].variants[index][0]])),
     'proactive.prompt.alcohol': 'Did you drink alcohol yesterday?',
     'proactive.prompt.sickness': 'Have you felt unwell or had cold symptoms recently?',
     'proactive.prompt.travel': 'Did you fly or cross time zones yesterday?',
@@ -65,6 +68,7 @@ export const PROACTIVE_CATALOG = Object.freeze({
     'proactive.direction.low': 'thấp hơn', 'proactive.direction.high': 'cao hơn', 'proactive.direction.flat': 'có thay đổi',
     'proactive.level.strong': ' khá rõ', 'proactive.level.notable': '',
     'proactive.questionLevel.strong': ' khá nhiều', 'proactive.questionLevel.notable': ' một chút',
+    ...Object.fromEntries(JOURNAL_TOPICS.map((topic,index)=>['proactive.prompt.'+topic,JOURNAL_TOPIC_COPY['vi'].variants[index][0]])),
     'proactive.prompt.alcohol': 'Hôm qua bạn có uống rượu bia không?',
     'proactive.prompt.sickness': 'Gần đây bạn có thấy không khỏe hoặc có triệu chứng cảm lạnh không?',
     'proactive.prompt.travel': 'Hôm qua bạn có bay hoặc đi qua múi giờ khác không?',

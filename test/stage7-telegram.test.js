@@ -12,14 +12,14 @@ test('native synthetic Telegram pipeline ACKs early, edits the same card, persis
   const update={update_id:sequence++,callback_query:{id:'q'+sequence,data:button.callback_data,from:{id:chat,is_bot:false},message:{message_id:Number(last.editMessageId??messageId),chat:{id:chat,type:'private'}}}};
   assert.equal(conversationKeyOf(update,{stage7Enabled:true}),`tg:${chat}`);const before=app.provider.calls.length;await app.processor.processUpdate(update);if(app.provider.calls.length>before)last=app.provider.calls.at(-1);return update;
  }
- await tap('Alcohol');await tap('Yes');const accepted=await tap('Confirm');
+ await tap('Alcohol');const accepted=await tap('Yes');
  assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,1);
  assert.equal(app.provider.calls.filter(c=>!c.editMessageId).length,1);
  const count=app.provider.calls.length;await app.processor.processUpdate(accepted);assert.equal(app.provider.calls.length,count);
  const button=last.replyMarkup.inline_keyboard.flat().find(b=>b.text.includes('Edit'));
- await tap('Edit');await tap('No');await tap('Confirm');await tap('Retract');
+ await tap('Edit');await tap('No');await tap('Edit');await tap('Retract');
  assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
  await app.processor.processUpdate({update_id:6000,callback_query:{id:'foreign',data:button.callback_data,from:{id:456},message:{message_id:messageId,chat:{id:456,type:'private'}}}});
  assert.equal((await f.db.raw.execute("SELECT count(*) n FROM journal_events WHERE user_id='b'")).rows[0].n,0);
- assert.ok(app.acks.includes('foreign'));assert.equal(app.acks.length,9);
+ assert.ok(app.acks.includes('foreign'));assert.equal(app.acks.length,8);
 });

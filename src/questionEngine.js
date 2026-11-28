@@ -25,6 +25,7 @@ import { CATEGORIES as JOURNAL_CATEGORIES } from './journal.js';
 import { DEVIATION } from './analytics/anomaly.js';
 import { addDays } from './time.js';
 import { t } from './localization.js';
+import {journalAssociationProgress,journalExposureDays,ASSOCIATION_WINDOW_DAYS} from './journalAssociationProgress.js';
 
 /**
  * 候選類別來自集中的政策設定（不是寫死在引擎裡）。
@@ -155,25 +156,61 @@ export function buildQuestionText({ category, signal, locale = 'zh-TW' }) {
  */
 export const MAX_QUESTIONS_PER_EVENT = INFORMATION_GAIN_POLICY.MAX_QUESTIONS_PER_EVENT;
 
-/** Deterministic daily sampling across normal and abnormal days. Scores are
- * product heuristics; selection is recorded and is never a random sample. */
-export function selectDailyQuestion({topics,trackingTopics=[],excludedTopics=[],history=[],knownFacts=[],healthDay,targetDate,signal=null,metricSeries=[]}){
- const candidates=topics.filter(c=>JOURNAL_CATEGORIES.includes(c)&&!excludedTopics.includes(c))
-  .filter(c=>!knownFacts.some(f=>f.category===c&&f.health_date===targetDate&&['EXPOSED','CONFIRMED_UNEXPOSED'].includes(f.exposure_state)))
-  .map(category=>{
-   const past=history.filter(h=>h.category===category).sort((a,b)=>String(b.target_date).localeCompare(String(a.target_date)));
-   const last=past[0]?.target_date,age=last?Math.max(0,Math.round((Date.parse(targetDate)-Date.parse(last))/86400000)):30;
-   if(age<3)return null;
-   const covered=new Set(knownFacts.filter(f=>f.category===category&&f.health_date>=addDays(targetDate,-13)&&f.health_date<=targetDate&&['EXPOSED','CONFIRMED_UNEXPOSED'].includes(f.exposure_state)).map(f=>f.health_date)).size;
-   const information=scoreCandidate({category,signal:signal??{level:'MILD'},journalEvents:knownFacts,metricSeries});
-   const rotation=Math.min(age,14)/14,tracking=trackingTopics.includes(category)?1:0,missingness=1-Math.min(covered,14)/14;
-   const relevant=Boolean(signal?.relevantTopics?.includes(category));
-   const relevance=signal?information.score:0;
-   const reason=relevant?'MISSING_CONTEXT':tracking?'PERSONAL_TRACKING':signal&&relevance>=0.5?'MISSING_CONTEXT':'ROTATION_NEUTRAL';
-   const score=0.45*rotation+0.25*tracking+0.15*missingness+0.15*relevance;
-   const stable=(Date.parse(healthDay)/86400000+topics.indexOf(category))%topics.length;
-   return {category,reason,score,rotation,tracking,missingness,relevance,relevant,lastAsked:last??null,tie:stable};
-  }).filter(Boolean).sort((a,b)=>Number(b.relevant)-Number(a.relevant)||b.score-a.score||a.tie-b.tie||a.category.localeCompare(b.category));
- if(!candidates.length)return null;
- return {...candidates[0],targetDate,candidates,sampling:'ADAPTIVE_OBSERVATIONAL',policyVersion:'smart-daily-v1'};
+/** Daily sampling is observational: neither missing answers nor skipped days
+ * become a NO. Every selected category gets its own ordinary answer authority. */
+export const DAILY_QUESTION_COUNT=3;
+export const DAILY_SELECTION_POLICY_VERSION='smart-daily-v2';
+
+function noAnswerStreak(category,history,knownFacts,targetDate){
+ const fromDate=addDays(targetDate,1-ASSOCIATION_WINDOW_DAYS),answers=new Map();
+ // Latest answer for one date wins; renewed edit capabilities are not extra days.
+ const ordered=history.filter(h=>h.category===category&&h.target_date<=targetDate
+  &&['YES','NO','NOT_SURE','SKIPPED'].includes(h.selected_choice)
+  &&['COMPLETED','NOT_SURE','SKIPPED'].includes(h.state))
+  .sort((a,b)=>String(a.answered_at??a.created_at??'').localeCompare(String(b.answered_at??b.created_at??'')));
+ for(const h of ordered)answers.set(h.target_date,h.selected_choice);
+ for(const fact of knownFacts)if(fact.category===category&&fact.fact_status==='ACTIVE'&&fact.content_state==='PRESENT'
+  &&fact.health_date>=fromDate&&fact.health_date<=targetDate)answers.set(fact.health_date,'NOT_SURE');
+ for(const [date,exposure]of journalExposureDays(knownFacts,{topic:category,fromDate,toDate:targetDate}))
+  answers.set(date,exposure==='EXPOSED'?'YES':'NO');
+ let count=0;for(const [,answer]of [...answers].sort(([a],[b])=>b.localeCompare(a))){if(answer!=='NO')break;count++;}
+ return count;
 }
+
+function nextQuestionRotation(past){
+ for(const row of past){
+  let diagnostics;try{diagnostics=JSON.parse(row.diagnostics_json??'null');}catch{continue;}
+  if(Number.isSafeInteger(diagnostics?.questionRotation)&&diagnostics.questionRotation>=0)return diagnostics.questionRotation+1;
+ }
+ return new Set(past.map(h=>h.target_date)).size;
+}
+
+export function selectDailyQuestions({topics,trackingTopics=[],excludedTopics=[],history=[],knownFacts=[],healthDay,targetDate,signal=null}){
+ const progress=new Map(journalAssociationProgress({facts:knownFacts,topics,targetDate}).map(p=>[p.topic,p]));
+ const candidates=topics.filter(c=>JOURNAL_CATEGORIES.includes(c)&&!excludedTopics.includes(c))
+  .filter(c=>!knownFacts.some(f=>f.category===c&&f.health_date===targetDate&&f.fact_status==='ACTIVE'&&f.content_state==='PRESENT')
+   &&!history.some(h=>h.category===c&&h.target_date===targetDate&&['COMPLETED','NOT_SURE','SKIPPED'].includes(h.state)))
+  .map(category=>{
+   const past=history.filter(h=>h.category===category&&h.target_date<=targetDate).sort((a,b)=>String(b.target_date).localeCompare(String(a.target_date)));
+   const lastAsked=past[0]?.target_date??null,age=lastAsked?Math.max(0,Math.round((Date.parse(targetDate)-Date.parse(lastAsked))/86400000)):Infinity;
+   const observation=progress.get(category),noStreak=noAnswerStreak(category,history,knownFacts,targetDate);
+   if(noStreak>=14&&age<7)return null;
+   if(age<2&&observation.remaining!==1)return null;
+   // Count-ready topics no longer need to win the "almost ready" slot.
+   const deficitPriority=observation.ready?Infinity:observation.remaining;
+   const relevant=Boolean(signal?.relevantTopics?.includes(category)),tracking=trackingTopics.includes(category)?1:0;
+   const reason=observation.remaining===1?'NEAR_ANALYSIS':tracking?'PERSONAL_TRACKING':relevant?'MISSING_CONTEXT':'ROTATION_NEUTRAL';
+   const tie=(Date.parse(healthDay)/86400000+topics.indexOf(category))%topics.length;
+   return {category,reason,lastAsked,remaining:observation.remaining,noStreak,deficitPriority,tracking,relevant,tie,
+    // Rotation advances once per question occasion, not on retries or rendering.
+    questionRotation:nextQuestionRotation(past)};
+  }).filter(Boolean).sort((a,b)=>a.deficitPriority-b.deficitPriority
+   ||(a.lastAsked??'').localeCompare(b.lastAsked??'')||b.tracking-a.tracking||Number(b.relevant)-Number(a.relevant)
+   ||a.tie-b.tie||a.category.localeCompare(b.category));
+ const ranking=candidates.map(({deficitPriority,...candidate})=>candidate);
+ return ranking.slice(0,DAILY_QUESTION_COUNT).map(candidate=>({...candidate,targetDate,candidates:ranking,sampling:'ADAPTIVE_OBSERVATIONAL',policyVersion:DAILY_SELECTION_POLICY_VERSION}));
+}
+
+// Legacy single-question callers retain their shape; daily delivery uses the
+// plural API and one shared optional-message reservation.
+export function selectDailyQuestion(input){return selectDailyQuestions(input)[0]??null;}

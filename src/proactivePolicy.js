@@ -1,3 +1,4 @@
+import {JOURNAL_TOPICS} from './journalTopicCatalog.js';
 import {DAILY_PROACTIVE_MAXIMUM} from './proactiveQuota.js';
 /**
  * Proactive Agent 的「產品政策」集中地（PA1 review 要求）。
@@ -202,10 +203,7 @@ export const INFORMATION_GAIN_POLICY = {
    * 相對於最初的五個，這裡補上 caffeine / late_meal / exercise_note，
    * 它們都是 Journal 早就支援、而且跟恢復高度相關的既有類別。
    */
-  CANDIDATES: {
-    alcohol: true, sickness: true, travel: true, late_sleep: true,
-    stress: true, caffeine: true, late_meal: true, exercise_note: true,
-  },
+  CANDIDATES: Object.fromEntries(JOURNAL_TOPICS.map(topic=>[topic,true])),
 
   /**
    * 每一個候選類別在**問哪一天**（相對於訊號的 health_date，單位：天）。
@@ -227,6 +225,7 @@ export const INFORMATION_GAIN_POLICY = {
    * 「最近…」這種沒有指定某一天的問題用 0（以訊號日為準）。
    */
   TARGET_DAY_OFFSET: {
+    ...Object.fromEntries(JOURNAL_TOPICS.map(topic=>[topic,-1])),
     alcohol: -1,          // 昨天有喝酒嗎？
     travel: -1,           // 昨天有搭飛機或跨時區旅行嗎？
     late_sleep: -1,       // 昨晚是不是特別晚睡？

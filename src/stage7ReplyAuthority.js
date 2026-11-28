@@ -16,7 +16,9 @@ export function createStage7ReplyAuthority({core,db,companion}){
   return {userId:actor.control.userId,chat:actor.chat,state:stateOf(state),profile,locale:await db.getLocale(actor.control.userId),computation};
  }
  async function assertInteractions(actor,reply){
-  const ids=[[reply.stage7InteractionId,reply.stage7Revision],[reply.stage7AdditionalInteractionId,reply.stage7AdditionalRevision]].filter(([id])=>id);
+  const additional=reply.stage7InteractionRefs??[];
+  if(!Array.isArray(additional)||additional.length>3||additional.some(ref=>!Array.isArray(ref)||ref.length!==2||typeof ref[0]!=='string'||!Number.isSafeInteger(ref[1])))fail('STAGE7_REPLY_FENCED');
+  const ids=[[reply.stage7InteractionId,reply.stage7Revision],[reply.stage7AdditionalInteractionId,reply.stage7AdditionalRevision],...additional].filter(([id])=>id);
   for(const [id,revision] of ids){
    const row=await interactions.read(actor.control.userId,id);
    if(!readableRow(row)||row.revision!==revision||row.chat_id!==actor.chat||row.expires_at<=core.timestamp()

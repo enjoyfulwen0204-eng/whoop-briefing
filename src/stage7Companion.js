@@ -9,7 +9,9 @@ import {COACH_TOPICS} from './companionCoach.js';
 import {inStage7QuietHours as inCompanionQuietHours} from './companionTimingPolicy.js';
 import {labelForCategory} from './journal.js';
 import {createStage7InteractionStore} from './stage7InteractionStore.js';
-import {selectDailyQuestion} from './questionEngine.js';
+import {selectDailyQuestions} from './questionEngine.js';
+import {readJournalAssociationFacts} from './journalAssociationProgress.js';
+import {createStage7DailyBatch,dailyBatch,dailyBatchParent} from './stage7DailyBatch.js';
 import {readableRow,fail} from './phase4Core.js';
 import {TOPICS,DETAILS,DAILY_POLICY_VERSION,registryQuestion,normalizeJournalNote,JOURNAL_COPY,presentationLocale} from './stage7Registry.js';
 import {isJournalCallback} from './stage7Cards.js';
@@ -39,6 +41,7 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
  const optionalContextFailures=new WeakSet();
  const healthControls=createBodyEnergyNotificationControl({db,keys:core.keys,now:core.now});
  const interactions=createStage7InteractionStore({core,db,...options}),{client,transaction,timestamp}=core;
+ const batches=createStage7DailyBatch({core,db,stores,interactions});
  async function preferences(actor){
   const state=await core.assertControl(actor.control);
   let row=(await client.execute({sql:'SELECT * FROM journal_tracking_preferences WHERE user_id=?',args:[actor.control.userId]})).rows[0];
@@ -64,7 +67,32 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
  async function ownFacts(actor,range={}){
   return stores.withContext(actor.control.userId,{executionMode:'SHADOW'},context=>stores.journal.list(context,{limit:500,...range}));
  }
- async function card(actor,row){return interactions.render(actor,row,row.kind==='PREFERENCES'?await preferences(actor):null);}
+ async function card(actor,row){
+  if(dailyBatch(row)||dailyBatchParent(row))return await batches.render(actor,row)??interactions.expired(actor);
+  return interactions.render(actor,row,row.kind==='PREFERENCES'?await preferences(actor):null);
+ }
+ async function startEdit(actor,row,state='EDITING'){
+  const d=JSON.parse(row.diagnostics_json??'null');
+  const issued=await interactions.issue(actor,{category:row.category,targetDate:row.target_date,recordedTimezone:d?.recordedTimezone??row.timezone,
+   diagnostics:{editReturnState:row.state,...(row.kind==='DAILY'||d?.dailyAnswerKey?{dailyAnswerKey:d?.dailyAnswerKey??row.semantic_key,questionRotation:d?.questionRotation??0}:{}),...(dailyBatchParent(row)?{dailyBatchParent:dailyBatchParent(row),dailyBatchIndex:d.dailyBatchIndex}:{}),
+    ...(row.logical_fact_id?{}:{retractInteractionId:d?.retractInteractionId??d?.answerAnchor?.id??row.interaction_id,answerAnchor:d?.answerAnchor??{id:row.interaction_id,revision:row.revision+1}})}});
+  await interactions.bind(actor,issued.row.interaction_id,row.message_id);
+  await interactions.update(actor,row,{});
+  const fresh=await interactions.update(actor,await interactions.read(row.user_id,issued.row.interaction_id),{state,logical_fact_id:row.logical_fact_id,fact_revision:row.fact_revision,
+   selected_choice:row.selected_choice,detail_choice:row.detail_choice,note:row.note});
+  if(row.logical_fact_id){const fact=await stores.withContext(row.user_id,{executionMode:'SHADOW'},async context=>(await stores.journal.read(context,row.logical_fact_id)).row);await interactions.link('quick_action_interactions',fresh,'JOURNAL_FACT',fact.privacy_artifact_id);}
+  else await interactions.link('quick_action_interactions',fresh,'quick_action_interactions',row.privacy_artifact_id);
+  await batches.replace(actor,row,fresh);return fresh;
+ }
+ async function finishAccepted(actor,row,receipt){
+  if(!onAccept)fail('STAGE7_ACCEPT_ADAPTER_REQUIRED');
+  await onAccept(actor,row,receipt);
+  return transaction(async()=>{
+   const current=await interactions.read(row.user_id,row.interaction_id);
+   await batches.answered(actor,current);
+   return card(actor,current);
+  });
+ }
  async function handle({text,chatId,user,callback=null,requestKey=null}){
   const command=typeof text==='string'&&/^\/journal(?:@[A-Za-z0-9_]+)?\s*$/i.test(text.trim());
   if(callback&&!isJournalCallback(callback.data))return null;
@@ -75,15 +103,33 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    const pre=await transaction(async()=>{
     const actor=await interactions.authenticate({user,chatId,callback,allowPendingPurge:true});
     const resolved=await interactions.resolve(actor,callback,{recovery:true});
-    return resolved&&resolved.row.logical_fact_id&&['confirm','undo','NOT_SURE','SKIPPED'].includes(resolved.action)?{actor,...resolved}:null;
+    if(!resolved)return null;
+    let {row,action,receipt}=resolved;
+    const choice=['YES','NO'].includes(action)&&['ISSUED','EDITING'].includes(row.state),detail=row.state==='AWAITING_DETAIL'&&(action==='skipDetail'||action.startsWith('detail:')&&DETAILS[row.category]?.includes(action.slice(7)));
+    if(choice||detail){
+     const root=await batches.parent(actor,row),batch=root&&dailyBatch(root);
+     if(batch&&(batch.focus??batch.ids[batch.index])!==row.interaction_id)return null;
+     if(detail&&action==='skipDetail'){
+      row=await interactions.update(actor,row,{state:'COMPLETED'});await batches.answered(actor,row);
+      return {actor,row,action:'saved'};
+     }
+     const d=JSON.parse(row.diagnostics_json??'null');
+     row=await interactions.update(actor,row,{selected_choice:choice?action:row.selected_choice,detail_choice:detail?action.slice(7):null,state:'CONFIRM',correction_key:receipt,
+      diagnostics_json:JSON.stringify({...d,afterSave:choice&&action==='YES'&&DETAILS[row.category]?'DETAIL':null,directAnswer:{tokenRevision:row.revision,action}})});
+     return {actor,row,action:'confirm',receipt};
+    }
+    return row.logical_fact_id&&['confirm','undo','NOT_SURE','SKIPPED'].includes(action)||action==='confirm'&&row.state==='CONFIRM'?{actor,row,action,receipt}:null;
    });
    if(pre){
+    if(pre.action==='saved')return transaction(()=>card(pre.actor,pre.row));
     let missingResult=null;
-    if(pre.action==='confirm'){if(!onAccept)fail('STAGE7_ACCEPT_ADAPTER_REQUIRED');await onAccept(pre.actor,pre.row,pre.receipt);}
-    else{if(!onUndo)fail('STAGE7_UNDO_ADAPTER_REQUIRED');missingResult=await onUndo(pre.actor,pre.row,pre.receipt,['NOT_SURE','SKIPPED'].includes(pre.action)?{missingChoice:pre.action}:{});}
+    if(pre.action==='confirm')return finishAccepted(pre.actor,pre.row,pre.receipt);
+    else{if(!onUndo)fail('STAGE7_UNDO_ADAPTER_REQUIRED');missingResult=await onUndo(pre.actor,pre.row,pre.receipt,['NOT_SURE','SKIPPED'].includes(pre.action)?{missingChoice:pre.action}:dailyBatchParent(pre.row)&&pre.action==='undo'?{missingChoice:'SKIPPED'}:{});}
     return transaction(async()=>{
      const row=await interactions.read(user.id,missingResult?.interaction_id??pre.row.interaction_id);
-     if(pre.action==='undo')return {text:JOURNAL_COPY[presentationLocale(await db.getLocale(user.id))].removed,editMessageId:row.message_id,replyMarkup:{inline_keyboard:[]}};
+     if(pre.action==='undo')return missingResult?card(pre.actor,row):{text:JOURNAL_COPY[presentationLocale(await db.getLocale(user.id))].removed,editMessageId:row.message_id,replyMarkup:{inline_keyboard:[]}};
+     if(missingResult&&dailyBatchParent(pre.row))await batches.replace(pre.actor,pre.row,row);
+     await batches.answered(pre.actor,row);
      return card(pre.actor,row);
     });
    }
@@ -160,29 +206,28 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
     if(['NOT_SURE','SKIPPED'].includes(action)){
      if(row.logical_fact_id)fail('STAGE7_RETRACT_BEFORE_UNCERTAINTY');
      row=await interactions.completeMissing(actor,row,action);
-    }else row=await interactions.update(actor,row,{selected_choice:action,detail_choice:null,state:action==='YES'&&DETAILS[row.category]?'AWAITING_DETAIL':'CONFIRM'});
+     await batches.answered(actor,row);
+    }else return interactions.expired(actor); // YES/NO commit outside the outer transaction above.
    }else if(row.state==='AWAITING_DETAIL'&&(action==='skipDetail'||DETAILS[row.category]?.includes(action.slice(7))&&action.startsWith('detail:'))){
     row=await interactions.update(actor,row,{detail_choice:action==='skipDetail'?null:action.slice(7),state:'CONFIRM'});
-   }else if(action==='edit'&&['COMPLETED','NOT_SURE','SKIPPED'].includes(row.state)){
-    const priorDiagnostics=JSON.parse(row.diagnostics_json??'null');
-    const issued=await interactions.issue(actor,{category:row.category,targetDate:row.target_date,recordedTimezone:priorDiagnostics?.recordedTimezone??row.timezone,
-     diagnostics:row.logical_fact_id?null:{retractInteractionId:priorDiagnostics?.retractInteractionId??priorDiagnostics?.answerAnchor?.id??row.interaction_id,
-      answerAnchor:priorDiagnostics?.answerAnchor??{id:row.interaction_id,revision:row.revision+1}}});
-    await interactions.bind(actor,issued.row.interaction_id,row.message_id);
-    await interactions.update(actor,row,{});
-    row=await interactions.update(actor,await interactions.read(user.id,issued.row.interaction_id),{state:'EDITING',logical_fact_id:row.logical_fact_id,fact_revision:row.fact_revision});
-    if(row.logical_fact_id){const fact=await stores.withContext(user.id,{executionMode:'SHADOW'},async context=>(await stores.journal.read(context,row.logical_fact_id)).row);await interactions.link('quick_action_interactions',row,'JOURNAL_FACT',fact.privacy_artifact_id);}
-    else await interactions.link('quick_action_interactions',row,'quick_action_interactions',resolved.row.privacy_artifact_id);
+   }else if(action==='edit'&&['COMPLETED','NOT_SURE','SKIPPED','AWAITING_DETAIL'].includes(row.state)){
+    row=await startEdit(actor,row);
    }
+   else if(action==='note'&&['COMPLETED','NOT_SURE','SKIPPED','AWAITING_DETAIL'].includes(row.state))row=await startEdit(actor,row,'NOTE');
    else if(action==='note'&&row.category!==null&&['ISSUED','EDITING','CONFIRM'].includes(row.state))row=await interactions.update(actor,row,{state:'NOTE'});
    else if(action==='confirm'&&row.state==='CONFIRM'){
     if(!onAccept)fail('STAGE7_ACCEPT_ADAPTER_REQUIRED');
     await onAccept(actor,row,resolved.receipt);row=await interactions.read(user.id,row.interaction_id);
-   }else if(action==='undo'&&['COMPLETED','NOT_SURE','SKIPPED'].includes(row.state)){
+   }else if(action==='undo'&&['COMPLETED','NOT_SURE','SKIPPED','EDITING'].includes(row.state)){
     if(row.logical_fact_id&&!onUndo)fail('STAGE7_UNDO_ADAPTER_REQUIRED');
-    if(onUndo)await onUndo(actor,row,resolved.receipt);row=await interactions.update(actor,await interactions.read(user.id,row.interaction_id),{state:'UNDONE',selected_choice:null,detail_choice:null,note:null});
-   }else if(action==='back'){
-    row=await interactions.update(actor,row,{state:row.state==='NOTE'&&['YES','NO'].includes(row.selected_choice)?'CONFIRM':'ISSUED',selected_choice:row.state==='NOTE'?row.selected_choice:null,detail_choice:null});
+    if(onUndo)await onUndo(actor,row,resolved.receipt);
+    if(dailyBatchParent(row))return batches.retracted(actor,row);
+    row=await interactions.update(actor,await interactions.read(user.id,row.interaction_id),{state:'UNDONE',selected_choice:null,detail_choice:null,note:null});
+   }else if(action==='back'||action==='cancel'&&dailyBatchParent(row)&&JSON.parse(row.diagnostics_json??'null')?.editReturnState){
+    const previous=JSON.parse(row.diagnostics_json??'null')?.editReturnState;
+    if(['COMPLETED','NOT_SURE','SKIPPED','AWAITING_DETAIL'].includes(previous)){
+     row=await interactions.update(actor,row,{state:previous});await batches.answered(actor,row);
+    }else row=await interactions.update(actor,row,{state:row.state==='NOTE'&&['YES','NO'].includes(row.selected_choice)?'CONFIRM':'ISSUED',selected_choice:row.state==='NOTE'?row.selected_choice:null,detail_choice:null});
    }else if(action==='cancel')row=await interactions.update(actor,row,{state:'CANCELLED',selected_choice:null,detail_choice:null,note:null});
    else if(row.kind!=='PREFERENCES')return interactions.expired(actor);
    if(['CANCELLED','UNDONE'].includes(row.state))return {text:JOURNAL_COPY[presentationLocale(await db.getLocale(user.id))][row.state==='UNDONE'?'removed':'cancelled'],editMessageId:row.message_id,replyMarkup:{inline_keyboard:[]}};
@@ -194,10 +239,19 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
   const reply=await interactions.render(actor,row);reply.text=card.text;
   const markup=[];for(const buttons of card.buttons){const list=[];for(const b of buttons){list.push(await interactions.button(actor,row,b));}markup.push(list);}reply.replyMarkup={inline_keyboard:markup};reply.stage7View='RECENT';return reply;
  }
- async function handleNote({text,user,chatId}){
+ async function handleNote({text,user,chatId,updateId=null,requestKey=null}){
   if(typeof text!=='string'||text.trim().startsWith('/'))return null;
-  return transaction(async()=>{
+  const result=await transaction(async()=>{
    const actor=await interactions.authenticate({user,chatId});
+   const inputKey=requestKey??updateId,noteKey=inputKey===null?null:core.keys.lookup(['stage7-note-input-v1',user.id,String(inputKey)]);
+   if(noteKey){
+    const prior=(await client.execute({sql:"SELECT * FROM quick_action_interactions WHERE user_id=? AND (correction_key=? OR json_extract(diagnostics_json,'$.directNoteKey')=?) ORDER BY created_at DESC LIMIT 1",args:[user.id,noteKey,noteKey]})).rows[0];
+    if(prior){
+     if(!readableRow(prior)||prior.expires_at<=timestamp()||prior.lifecycle_generation!==actor.state.lifecycle_generation||prior.auth_generation!==actor.state.auth_generation
+      ||prior.timezone!==actor.state.timezone||JSON.parse(prior.diagnostics_json??'null')?.profileRevision!==actor.profileRevision)return interactions.expired(actor);
+     return card(actor,prior);
+    }
+   }
    if((await client.execute({sql:"SELECT 1 FROM pending_questions WHERE user_id=? AND status='OPEN' UNION ALL SELECT 1 FROM phase4_question_interaction_slots WHERE user_id=? AND state IN ('RESERVED','DELIVERY_STARTED','AMBIGUOUS_WAIT','AWAITING_ANSWER')",args:[user.id,user.id]})).rows.length)return null;
    const rows=(await client.execute({sql:`SELECT q.* FROM quick_action_interactions q WHERE q.user_id=? AND q.chat_id=? AND q.expires_at>?
     AND (q.state='NOTE' OR q.state='ISSUED' AND q.selected_choice IS NULL AND q.message_id IS NOT NULL
@@ -210,8 +264,18 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    if(row.state==='ISSUED'&&implicitJournalQuery(text))return null;
    if(!readableRow(row)||row.lifecycle_generation!==actor.state.lifecycle_generation||row.auth_generation!==actor.state.auth_generation||row.timezone!==actor.state.timezone||JSON.parse(row.diagnostics_json??'null')?.profileRevision!==actor.profileRevision)return null;
    let note;try{note=normalizeJournalNote(text);}catch{return {text:JOURNAL_COPY[presentationLocale(await db.getLocale(user.id))].invalidNote};}
-   return card(actor,await interactions.update(actor,row,{note,state:['YES','NO'].includes(row.selected_choice)?'CONFIRM':'ISSUED'}));
+   const d=JSON.parse(row.diagnostics_json??'null');
+   if(['YES','NO'].includes(row.selected_choice)){
+    const receipt=noteKey??core.keys.lookup(['stage7-note-v1',row.user_id,row.interaction_id,row.revision+1]);
+    const staged=await interactions.update(actor,row,{note,state:'CONFIRM',correction_key:receipt,
+     diagnostics_json:JSON.stringify({...d,afterSave:d?.editReturnState==='AWAITING_DETAIL'?'DETAIL':null,directNote:true,...(noteKey?{directNoteKey:noteKey}:{})})});
+    return {accept:true,actor,row:staged,receipt};
+   }
+   const current=await interactions.update(actor,row,{note,state:['NOT_SURE','SKIPPED'].includes(row.selected_choice)?row.selected_choice:'ISSUED',
+    ...(noteKey?{correction_key:noteKey,diagnostics_json:JSON.stringify({...d,directNoteKey:noteKey})}:{})});
+   await batches.answered(actor,current);return card(actor,current);
   });
+  return result?.accept?finishAccepted(result.actor,result.row,result.receipt):result;
  }
  async function prepareContextQuestion({user,chatId,healthDate}){
   return transaction(async()=>{
@@ -245,8 +309,8 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    if(occasion){const existing=(await client.execute({sql:'SELECT delivery_id FROM journal_prompt_deliveries WHERE user_id=? AND occasion_key=?',args:[user.id,occasion]})).rows[0];if(existing)return {status:'EXISTING',deliveryId:existing.delivery_id};}
    const pending=await companionEngagementBusy({core,db,actor});
    if(pending)return {status:'INTERACTION_BUSY'};
-   const targetDate=addDays(healthDay,-1),facts=await ownFacts(actor,{fromDate:addDays(targetDate,-179),toDate:targetDate}),history=(await client.execute({sql:"SELECT privacy_artifact_id,category,target_date FROM quick_action_interactions WHERE user_id=? AND (kind='DAILY' OR json_extract(diagnostics_json,'$.dailyAnswerKey') IS NOT NULL AND state IN ('COMPLETED','NOT_SURE','SKIPPED')) AND content_state='PRESENT' ORDER BY created_at DESC LIMIT 60",args:[user.id]})).rows;
-   if(facts.length===500)fail('STAGE7_DAILY_HISTORY_BOUNDS');
+   const targetDate=addDays(healthDay,-1),facts=await stores.withContext(user.id,{executionMode:'SHADOW'},context=>readJournalAssociationFacts(stores.journal,context,{targetDate})),history=(await client.execute({sql:"SELECT * FROM (SELECT privacy_artifact_id,category,target_date,selected_choice,state,answered_at,created_at,diagnostics_json,DENSE_RANK() OVER (PARTITION BY category ORDER BY target_date DESC) recent_day FROM quick_action_interactions WHERE user_id=? AND category IS NOT NULL AND (kind='DAILY' OR json_extract(diagnostics_json,'$.dailyAnswerKey') IS NOT NULL AND state IN ('COMPLETED','NOT_SURE','SKIPPED')) AND content_state='PRESENT') WHERE recent_day<=20 ORDER BY created_at DESC LIMIT 2000",args:[user.id]})).rows;
+   if(history.length===2000)fail('STAGE7_DAILY_HISTORY_BOUNDS');
    // Reuse this tick's read-only association calculation. No background
    // insights, provider request or inferred negative Journal day is used.
    const contextSources=[];
@@ -261,9 +325,9 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
      }
     }catch(error){if(error&&typeof error==='object'&&optionalContextCodes.has(error.code??error.message))optionalContextFailures.add(error);throw error;}
    }
-   const selected=selectDailyQuestion({topics:TOPICS,trackingTopics:JSON.parse(prefs.topics_json),excludedTopics:JSON.parse(prefs.excluded_topics_json),history,knownFacts:facts,healthDay,targetDate,signal,metricSeries});
-   if(!selected)return {status:'NO_APPROPRIATE_QUESTION'};
-   const issued=await interactions.issue(actor,{kind:'DAILY',semanticKey:semantic,dayKey,category:selected.category,targetDate,reason:selected.reason,diagnostics:selected}),reply=await card(actor,issued.row),at=timestamp();
+   const selected=selectDailyQuestions({topics:TOPICS,trackingTopics:JSON.parse(prefs.topics_json),excludedTopics:JSON.parse(prefs.excluded_topics_json),history,knownFacts:facts,healthDay,targetDate,signal,metricSeries});
+   if(!selected.length)return {status:'NO_APPROPRIATE_QUESTION'};
+   const issued=await batches.issue(actor,{semanticKey:semantic,dayKey,targetDate,selections:selected}),reply=await card(actor,issued.row),at=timestamp();
    // Every copied selection statistic is a descendant of all inputs, including
    // observations that suppressed an option. Deletion/correction scrubs it.
    for(const fact of facts)await interactions.link('quick_action_interactions',issued.row,'JOURNAL_FACT',fact.privacy_artifact_id);
@@ -275,7 +339,7 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    await interactions.insert('journal_prompt_deliveries',delivery);await interactions.link('journal_prompt_deliveries',delivery);
    await interactions.link('journal_prompt_deliveries',delivery,proof.reportType,proof.reportSource);
    await interactions.link('journal_prompt_deliveries',delivery,'quick_action_interactions',issued.row.privacy_artifact_id);
-   return {status:'PROPOSED',deliveryId:delivery.delivery_id,interactionId:issued.row.interaction_id,selection:selected};
+   return {status:'PROPOSED',deliveryId:delivery.delivery_id,interactionId:issued.row.interaction_id,selection:selected[0],selections:selected};
   });
  }
  async function prepareAfterBrief(request){
@@ -291,5 +355,6 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    return prepareAfterBriefAttempt(request,true);
   }
  }
- return {handle,handleNote,prepareContextQuestion,prepareAfterBrief,preferences,changePreferences,interactions,ownFacts,card};
+ return {handle,handleNote,prepareContextQuestion,prepareAfterBrief,preferences,changePreferences,interactions,ownFacts,card,
+  settleAnswer:batches.answered,replaceBatchAnswer:batches.replace};
 }

@@ -2,20 +2,21 @@ import {confirmedLegacyBrief} from './confirmedLegacyBriefFixture.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {syntheticPhase4Fixture} from './phase4Fixture.js';
 import {createStage7Companion} from '../src/stage7Companion.js';
-import {selectDailyQuestion} from '../src/questionEngine.js';
+import {selectDailyQuestion,selectDailyQuestions} from '../src/questionEngine.js';
 import {TOPICS} from '../src/stage7Registry.js';
 import {addDays} from '../src/time.js';
 
-test('daily policy rotates neutral days, tracking raises relevance, known context suppresses, missing is not NO',()=>{
+test('daily policy rotates three neutral questions, then uses tracking only after deficit and recency ties',()=>{
  const history=[],seen=new Set();
- for(let d=0;d<14;d++){
-  const targetDate=addDays('2026-09-01',d),result=selectDailyQuestion({topics:TOPICS,history,knownFacts:[],healthDay:addDays(targetDate,1),targetDate});
-  assert.ok(result);assert.equal(result.reason,'ROTATION_NEUTRAL');assert.notEqual(result.category,history.at(-1)?.category);seen.add(result.category);history.push({category:result.category,target_date:targetDate});
-  assert.deepEqual(result,selectDailyQuestion({topics:TOPICS,history:history.slice(0,-1),knownFacts:[],healthDay:addDays(targetDate,1),targetDate}));
+ for(let d=0;d<TOPICS.length;d++){
+  const targetDate=addDays('2026-09-01',d),args={topics:TOPICS,history,knownFacts:[],healthDay:addDays(targetDate,1),targetDate};
+  const selected=selectDailyQuestions(args);assert.equal(selected.length,3);assert.deepEqual(selected,selectDailyQuestions(args));
+  for(const result of selected){assert.equal(result.reason,'ROTATION_NEUTRAL');assert.ok(!history.some(h=>h.category===result.category&&h.target_date===addDays(targetDate,-1)));seen.add(result.category);}
+  history.push(...selected.map(result=>({category:result.category,target_date:targetDate})));
  }
- assert.equal(seen.size,7);
+ assert.equal(seen.size,TOPICS.length);
  const result=selectDailyQuestion({topics:TOPICS,trackingTopics:['stress'],healthDay:'2026-09-19',targetDate:'2026-09-18'});assert.equal(result.category,'stress');
- assert.notEqual(selectDailyQuestion({topics:TOPICS,trackingTopics:['stress'],healthDay:'2026-09-19',targetDate:'2026-09-18',knownFacts:[{category:'stress',health_date:'2026-09-18',exposure_state:'EXPOSED'}]}).category,'stress');
+ assert.notEqual(selectDailyQuestion({topics:TOPICS,trackingTopics:['stress'],healthDay:'2026-09-19',targetDate:'2026-09-18',knownFacts:[{category:'stress',health_date:'2026-09-18',exposure_state:'EXPOSED',fact_status:'ACTIVE',content_state:'PRESENT'}]}).category,'stress');
 });
 
 test('confirmed Morning Brief is prerequisite; post-brief state is independent, durable and default disabled',async t=>{

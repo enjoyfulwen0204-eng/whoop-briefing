@@ -7,7 +7,7 @@ test('weekly frequency is observed days, NO is coverage, unknown is missing and 
  assert.equal(summary.daysRecorded,2);assert.equal(summary.frequency.caffeine,1);assert.equal(summary.coverage.caffeine,2);assert.equal(summary.responses.NO_RESPONSE,1);assert.equal(summary.responses.NOT_ASKED,4);
  for(const locale of ['zh-TW','vi','en'])assert.ok(!renderJournalWeek(summary,locale).text.includes('undefined'));
 });
-test('an unconfirmed button choice is still NO_RESPONSE, never an accepted positive or negative observation',()=>{
+test('a retained legacy CONFIRM draft is still NO_RESPONSE, never an accepted positive or negative observation',()=>{
  const summary=summarizeJournalWeek({facts:[],history:[{target_date:'2026-09-14',selected_choice:'YES',state:'CONFIRM'},{target_date:'2026-09-15',selected_choice:'NO',state:'CONFIRM'}],topics:[],startDate:'2026-09-14',endDate:'2026-09-20'});
  assert.equal(summary.responses.YES,0);assert.equal(summary.responses.NO,0);assert.equal(summary.responses.NO_RESPONSE,2);assert.equal(summary.daysRecorded,0);
 });
@@ -32,6 +32,6 @@ test('retracting NOT_SURE physically clears dependent weekly transport content w
  const f=await stage7Fixture(t,{now:()=>new Date('2026-09-21T00:00:00.000Z')});await f.db.setLocale('a','en',{now:f.core.now()});const actor=await f.companion.interactions.authenticate({user:f.user,chatId:'123'});
  const issued=await f.companion.interactions.issue(actor,{kind:'DAILY',category:'alcohol',targetDate:'2026-09-20'});let card=await f.companion.card(actor,issued.row);await f.companion.interactions.bind(actor,issued.row.interaction_id,42);card=await f.tap(card,'Not sure');
  const weekly=await f.companion.weekly.prepare(actor);assert.equal(weekly.summary.responses.NOT_SURE,1);
- await f.tap(card,'Retract');const row=(await f.db.raw.execute({sql:'SELECT * FROM journal_prompt_deliveries WHERE user_id=? AND delivery_id=?',args:['a',weekly.deliveryId]})).rows[0];
+ card=await f.tap(card,'Edit');await f.tap(card,'Retract');const row=(await f.db.raw.execute({sql:'SELECT * FROM journal_prompt_deliveries WHERE user_id=? AND delivery_id=?',args:['a',weekly.deliveryId]})).rows[0];
  assert.equal(row.payload_json,null);assert.equal(row.content_state,'REDACTED');assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
 });

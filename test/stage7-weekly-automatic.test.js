@@ -14,7 +14,7 @@ async function fixture(t,{records=true,optIn=true,locale='en'}={}){
  await f.db.ensureOnboarding('a',{state:'READY',now:f.core.now()});
  const actor=await f.companion.interactions.authenticate({user:f.user,chatId:'123'});
  let saved;
- if(records){let card=await f.command();card=await f.tap(card,'Alcohol');card=await f.tap(card,'Yes');saved=await f.tap(card,'Confirm');}
+ if(records){let card=await f.command();card=await f.tap(card,'Alcohol');saved=await f.tap(card,'Yes');}
  await f.db.setLocale('a',locale,{now:f.core.now()});
  const current=await f.companion.interactions.authenticate({user:f.user,chatId:'123'});
  await f.core.transaction(async()=>{const prefs=await f.companion.preferences(current);await f.companion.changePreferences(current,prefs,{weekly_enabled:Number(optIn),topics_json:'["alcohol"]'});});
@@ -106,7 +106,7 @@ for(const outcome of ['AMBIGUOUS','MALFORMED','FAILED_DEFINITE'])test(`weekly du
 test('weekly privacy lineage retracts the copied summary and preserves its permanent week barrier',async t=>{
  const f=await fixture(t),p=await f.prepare(),row=await f.read(p.deliveryId);
  assert.ok((await f.db.raw.execute({sql:"SELECT 1 FROM phase4_source_links WHERE user_id='a' AND artifact_type='journal_prompt_deliveries' AND artifact_id=? AND source_type='JOURNAL_FACT' AND unlinked_at IS NULL",args:[row.privacy_artifact_id]})).rows.length);
- await f.tap(f.saved,'Retract');
+ const edit=await f.tap(f.saved,'Edit');await f.tap(edit,'Retract');
  const after=await f.read(p.deliveryId);assert.equal(after.content_state,'REDACTED');assert.equal(after.payload_json,null);assert.equal(after.schedule_json,null);
  const provider=createSyntheticJournalTelegram(),dispatcher=createStage7Dispatcher({...f,provider});
  assert.equal((await dispatcher.dispatch({...f.request,deliveryId:p.deliveryId})).status,'SUPPRESSED');assert.equal(provider.calls.length,0);
@@ -150,8 +150,8 @@ test('weekly shares the existing two-optional-message daily ceiling with actual 
  await f.core.transaction(async()=>{const prefs=await f.companion.preferences(f.actor);await f.companion.changePreferences(f.actor,prefs,{daily_enabled:1,topics_json:'["caffeine"]'});});
  const daily=await f.companion.prepareAfterBrief({...f.request,healthDay:'2026-09-21'});
  const sent=await dispatcher.dispatch({...f.request,deliveryId:daily.deliveryId});assert.equal(sent.status,'DELIVERED');
- const dailyRow=await f.companion.interactions.read('a',daily.interactionId),card=await f.companion.card(await f.freshActor(),dailyRow);
- await f.tap(card,'Not sure');
+ const dailyRow=await f.companion.interactions.read('a',daily.interactionId);let card=await f.companion.card(await f.freshActor(),dailyRow);
+ for(let i=0;i<3;i++)card=await f.tap(card,'Not sure');
  const weekly=await f.prepare();assert.equal(weekly.status,'PROPOSED');
  assert.equal((await dispatcher.dispatch({...f.request,deliveryId:weekly.deliveryId})).status,'DELIVERED');assert.equal(provider.calls.length,2);
  const actor=await f.freshActor();

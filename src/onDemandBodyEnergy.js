@@ -2,6 +2,7 @@ import {createBodyEnergyNotificationControl} from './bodyEnergyNotificationContr
 import {registerBodyEnergyTelegramReplyBoundary} from './bodyEnergyTelegramReplyBoundary.js';
 import {isBodyEnergyQuery} from './bodyEnergyPresentation.js';
 import {localDate} from './time.js';
+import {currentEnergyEmoji} from './currentEnergyEmoji.js';
 
 export function onDemandBodyEnabled(environment={}){
  const value=environment.BODY_ENERGY_ON_DEMAND??'off';
@@ -19,7 +20,7 @@ export function renderOnDemandBody(calculation,{locale='zh-TW',morning=false,det
   const baseline=calculation?.reasons?.some(r=>['INSUFFICIENT_BASELINE','BASELINE_SCALE_UNAVAILABLE'].includes(r));
   return `🔋 Body Energy：${c.missing}。${baseline?c.baseline:c.other}`;
  }
- let text=`🔋 Body Energy：${value}/100${morning?c.wake:''}${calculation.quality_state==='LIMITED'?c.limited:''}`;
+ let text=`${morning?'🔋':currentEnergyEmoji(value)} Body Energy：${value}/100${morning?c.wake:''}${calculation.quality_state==='LIMITED'?c.limited:''}`;
  if(calculation.reasons?.some(code=>/^(SLEEP|RECOVERY|CYCLE|WORKOUT)_STALE$/.test(code))&&Number.isFinite(Date.parse(dataAsOfUtc))&&timezone){
   const time=new Intl.DateTimeFormat('en-GB',{timeZone:timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(dataAsOfUtc));
   text+=locale==='en'?` (data as of ${time})`:locale==='vi'?` (dữ liệu lúc ${time})`:`（${time} 的資料）`;

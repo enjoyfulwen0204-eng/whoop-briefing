@@ -2,7 +2,8 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {pearson} from './analytics/correlation.js';
 import {mean,stddev,median} from './analytics/statistics.js';
 import {addDays,localDate,localMidnightUtc} from './time.js';
-import {TOPICS,TOPIC_ICONS,JOURNAL_COPY} from './stage7Registry.js';
+import {TOPICS,TOPIC_ICONS,JOURNAL_COPY,journalTopicInText} from './stage7Registry.js';
+import {ASSOCIATION_WINDOW_DAYS,ASSOCIATION_MIN_DAYS_PER_GROUP,journalExposureDays,readJournalAssociationFacts} from './journalAssociationProgress.js';
 import {currentExecutionBudget} from './executionBudget.js';
 import {deviationSignal} from './signals.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
@@ -12,31 +13,28 @@ export const withAssociationTick=fn=>scope.run(new Map(),fn);
 /** Inputs are current, validated facts. Missing/ambiguous exposure never becomes
  * a control day. A conflicting day is excluded rather than guessed. */
 export function calculateAssociations({facts,days,today}){
- const from=addDays(today,-89),baselineFrom=addDays(today,-29),byDate=new Map(days.filter(d=>d.health_date>=from&&d.health_date<=today).map(d=>[d.health_date,d]));
+ const from=addDays(today,1-ASSOCIATION_WINDOW_DAYS),baselineFrom=addDays(today,-29),byDate=new Map(days.filter(d=>d.health_date>=from&&d.health_date<=today).map(d=>[d.health_date,d]));
  const result=TOPICS.map(topic=>{
-  const exposure=new Map();
-  for(const f of facts){if(f.category!==topic||f.fact_status!=='ACTIVE'||f.content_state!=='PRESENT'||!['EXPOSED','CONFIRMED_UNEXPOSED'].includes(f.exposure_state))continue;
-   // health_date already uses alignJournalFact's wake-day attribution.
-   const date=addDays(f.health_date,1);if(date<from||date>today||!byDate.has(date))continue;
-   if(!exposure.has(date))exposure.set(date,new Set());exposure.get(date).add(f.exposure_state);
-  }
-  const yes=[],no=[];for(const [date,states] of exposure)if(states.size===1)(states.has('EXPOSED')?yes:no).push(byDate.get(date));
+  const exposure=journalExposureDays(facts,{topic,fromDate:addDays(from,-1),toDate:addDays(today,-1)});
+  const yes=[],no=[];
+  // Journal activity dates remain aligned to their following health day.
+  for(const [date,state]of exposure){const day=byDate.get(addDays(date,1));if(day)(state==='EXPOSED'?yes:no).push(day);}
   let eligibleMetrics=0;const metrics=[],evidence=[];
   for(const metric of ASSOCIATION_METRICS){const a=yes.map(d=>d[metric]).filter(Number.isFinite),b=no.map(d=>d[metric]).filter(Number.isFinite),base=[...byDate.values()].filter(d=>d.health_date>=baselineFrom).map(d=>d[metric]).filter(Number.isFinite),sd=stddev(base);
-   if(a.length<5||b.length<5||sd===null)continue;
+   if(a.length<ASSOCIATION_MIN_DAYS_PER_GROUP||b.length<ASSOCIATION_MIN_DAYS_PER_GROUP||sd===null)continue;
    eligibleMetrics++;const delta=mean(a)-mean(b);
    evidence.push({metric,n:a.length+b.length,exposed:a.length,unexposed:b.length,effectSize:pearson([...a.map(()=>1),...b.map(()=>0)],[...a,...b]),difference:metric==='hrv'&&mean(b)>0?delta/mean(b)*100:delta});if(delta===0||Math.abs(delta)<sd*.5||metric==='hrv'&&mean(b)<=0)continue;
    metrics.push({metric,difference:metric==='hrv'?delta/mean(b)*100:delta,direction:delta>0?'high':'low',exposed:a.length,unexposed:b.length});
   }
-  return {topic,exposed:yes.length,unexposed:no.length,status:yes.length<5||no.length<5||eligibleMetrics===0?'INSUFFICIENT':metrics.length?'ASSOCIATION':'NO_DIFFERENCE',metrics,evidence};
+  return {topic,exposed:yes.length,unexposed:no.length,status:yes.length<ASSOCIATION_MIN_DAYS_PER_GROUP||no.length<ASSOCIATION_MIN_DAYS_PER_GROUP||eligibleMetrics===0?'INSUFFICIENT':metrics.length?'ASSOCIATION':'NO_DIFFERENCE',metrics,evidence};
  });
  const signals=ASSOCIATION_METRICS.map(metric=>deviationSignal({metric,anchorDate:today,series:[...byDate.values()].map(d=>({date:d.health_date,value:d[metric]})).filter(d=>Number.isFinite(d.value)),capabilityStatus:'SUPPORTED'})).filter(Boolean);
  return {today,topics:result,signals};
 }
 const TEXT={
- 'zh-TW':{title:'🔍 可能的關聯（不代表因果）',counts:(a,b)=>`有 ${a} 天 vs 沒有 ${b} 天`,missing:'資料還不夠',need:'兩邊各需要至少 5 天',none:'目前看不出明顯差異',next:'的隔天',high:'高',low:'低',point:'分',sleep:'睡眠表現',rhr:'靜止心率'},
- en:{title:'🔍 Possible association (not causation)',counts:(a,b)=>`Yes ${a} days vs No ${b} days`,missing:'Insufficient data',need:'At least 5 days in each group are needed',none:'No clear difference currently',next:' — next day',high:'higher',low:'lower',point:'points',sleep:'Sleep performance',rhr:'Resting heart rate'},
- vi:{title:'🔍 Mối liên hệ có thể có (không phải nhân quả)',counts:(a,b)=>`Có ${a} ngày vs Không ${b} ngày`,missing:'Chưa đủ dữ liệu',need:'Cần ít nhất 5 ngày ở mỗi nhóm',none:'Hiện chưa thấy khác biệt rõ',next:' — ngày hôm sau',high:'cao hơn',low:'thấp hơn',point:'điểm',sleep:'Hiệu suất giấc ngủ',rhr:'Nhịp tim nghỉ'},
+ 'zh-TW':{title:'🔍 可能的關聯（不代表因果）',counts:(a,b)=>`有 ${a} 天 vs 沒有 ${b} 天`,missing:'資料還不夠',need:`兩邊各需要至少 ${ASSOCIATION_MIN_DAYS_PER_GROUP} 天`,none:'目前看不出明顯差異',next:'的隔天',high:'高',low:'低',point:'分',sleep:'睡眠表現',rhr:'靜止心率'},
+ en:{title:'🔍 Possible association (not causation)',counts:(a,b)=>`Yes ${a} days vs No ${b} days`,missing:'Insufficient data',need:`At least ${ASSOCIATION_MIN_DAYS_PER_GROUP} days in each group are needed`,none:'No clear difference currently',next:' — next day',high:'higher',low:'lower',point:'points',sleep:'Sleep performance',rhr:'Resting heart rate'},
+ vi:{title:'🔍 Mối liên hệ có thể có (không phải nhân quả)',counts:(a,b)=>`Có ${a} ngày vs Không ${b} ngày`,missing:'Chưa đủ dữ liệu',need:`Cần ít nhất ${ASSOCIATION_MIN_DAYS_PER_GROUP} ngày ở mỗi nhóm`,none:'Hiện chưa thấy khác biệt rõ',next:' — ngày hôm sau',high:'cao hơn',low:'thấp hơn',point:'điểm',sleep:'Hiệu suất giấc ngủ',rhr:'Nhịp tim nghỉ'},
 };
 export function renderAssociations(result,locale='zh-TW',topic=null){
  const c=TEXT[locale]??TEXT.en,j=JOURNAL_COPY[locale]??JOURNAL_COPY.en;
@@ -50,7 +48,7 @@ export function renderAssociations(result,locale='zh-TW',topic=null){
 export function associationQuestion(text){
  const s=String(text??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
  if(!/影響|影响|關聯|关联|相關|相关|impact|affect|effect|association|anh huong|lien he/.test(s))return null;
- return Object.entries({caffeine:/咖啡|caffeine|coffee|ca phe/,alcohol:/酒|alcohol|drink|beer|ruou|bia/,late_meal:/宵夜|晚餐|late meal|an muon/,exercise_note:/運動|运动|exercise|tap luyen/,travel:/旅行|travel|du lich/,stress:/壓力|压力|stress|cang thang/,late_sleep:/晚睡|熬夜|late sleep|ngu muon/}).find(([,r])=>r.test(s))?.[0]??null;
+ return journalTopicInText(text);
 }
 export function createOnDemandAssociations({db,core,stores,now=()=>new Date()}){
  async function stamp(id,kind='journal'){
@@ -84,9 +82,8 @@ export function createOnDemandAssociations({db,core,stores,now=()=>new Date()}){
  async function calculate(id){
   if(currentExecutionBudget()&&currentExecutionBudget().remainingMs()<12000)return null;
   return stores.withContext(id,{executionMode:'SHADOW',providerRequired:true},async context=>{
-   const identity=await stamp(id),today=localDate(now(),identity.timezone),from=addDays(today,-89);
-   const facts=await stores.journal.list(context,{limit:500,fromDate:addDays(from,-1),toDate:addDays(today,-1)});
-   if(facts.length===500)fail('ASSOCIATION_FACT_BOUNDS');
+   const identity=await stamp(id),today=localDate(now(),identity.timezone),from=addDays(today,1-ASSOCIATION_WINDOW_DAYS);
+   const facts=await readJournalAssociationFacts(stores.journal,context,{targetDate:addDays(today,-1)});
    // No source row can bypass resource authority, tombstones or identity. Only
    // the four authorized metrics leave this query; nothing is persisted.
    const unique=await readDays(id,context,from,today);
@@ -100,7 +97,7 @@ export function createOnDemandAssociations({db,core,stores,now=()=>new Date()}){
  async function inspectStrain(id){
   if(currentExecutionBudget()&&currentExecutionBudget().remainingMs()<12000)return null;
   return stores.withContext(id,{executionMode:'SHADOW',providerRequired:true},async context=>{
-   const identity=await stamp(id,'strain'),today=localDate(now(),identity.timezone),from=addDays(today,-89),at=now().toISOString();
+   const identity=await stamp(id,'strain'),today=localDate(now(),identity.timezone),from=addDays(today,1-ASSOCIATION_WINDOW_DAYS),at=now().toISOString();
    const days=await readDays(id,context,from,today);
    const cycles=(await db.raw.execute({sql:`SELECT c.id,c.start_at,c.end_at,c.strain,c.score_state
     FROM whoop_cycles c JOIN user_whoop_tokens t ON t.user_id=c.user_id
@@ -150,7 +147,7 @@ export function createOnDemandAssociations({db,core,stores,now=()=>new Date()}){
  * wake is excluded (no look-ahead). Read adapter validates authority.
  */
 export function calculateStrainRecovery({cycles,days,today}){
- const from=addDays(today,-89),baselineFrom=addDays(today,-29),byCycle=new Map(),byDay=new Map();
+ const from=addDays(today,1-ASSOCIATION_WINDOW_DAYS),baselineFrom=addDays(today,-29),byCycle=new Map(),byDay=new Map();
  for(const d of [...days].sort((a,b)=>String(a.end_at??'').localeCompare(String(b.end_at??''))))
   if(d.health_date>=from&&d.health_date<=today&&d.sleep_score_state==='SCORED'&&d.recovery_score_state==='SCORED')byDay.set(d.health_date,d);
  for(const c of [...cycles].sort((a,b)=>String(a.end_at).localeCompare(String(b.end_at))||String(a.id).localeCompare(String(b.id))))
@@ -161,12 +158,12 @@ export function calculateStrainRecovery({cycles,days,today}){
  for(const metric of ['recovery','hrv']){
   const a=high.map(d=>d[metric]).filter(Number.isFinite),b=low.map(d=>d[metric]).filter(Number.isFinite);
   const sd=stddev([...byDay.values()].filter(d=>d.health_date>=baselineFrom).map(d=>d[metric]).filter(Number.isFinite));
-  if(a.length<5||b.length<5||sd===null||metric==='hrv'&&mean(b)<=0)continue;
+  if(a.length<ASSOCIATION_MIN_DAYS_PER_GROUP||b.length<ASSOCIATION_MIN_DAYS_PER_GROUP||sd===null||metric==='hrv'&&mean(b)<=0)continue;
   eligible++;const delta=mean(a)-mean(b);
   if(delta===0||Math.abs(delta)<sd*.5)continue;
   metrics.push({metric,difference:metric==='hrv'?delta/mean(b)*100:delta,direction:delta>0?'high':'low',exposed:a.length,unexposed:b.length});
  }
- return {today,median:cut,high:high.length,low:low.length,status:high.length<5||low.length<5||!eligible?'INSUFFICIENT':metrics.length?'ASSOCIATION':'NO_DIFFERENCE',metrics};
+ return {today,median:cut,high:high.length,low:low.length,status:high.length<ASSOCIATION_MIN_DAYS_PER_GROUP||low.length<ASSOCIATION_MIN_DAYS_PER_GROUP||!eligible?'INSUFFICIENT':metrics.length?'ASSOCIATION':'NO_DIFFERENCE',metrics};
 }
 export function renderStrainRecovery(result,locale='zh-TW'){
  const c=TEXT[locale]??TEXT.en;

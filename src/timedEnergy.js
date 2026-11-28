@@ -3,6 +3,7 @@ import {healthReminderTiming} from './healthReminderPolicy.js';
 import {reportRoom,reportIdentity,sendScheduledReport} from './scheduledReport.js';
 import {timedEnergyEnabled} from './bot/privateControls.js';
 import {predictionDue} from './predictionNotification.js';
+import {currentEnergyEmoji} from './currentEnergyEmoji.js';
 
 // The scheduled instant comes from the signed extras request, not its arrival.
 export function energySlot(tick,now,tz){
@@ -15,7 +16,8 @@ const finite=Number.isFinite;
 const valueOf=r=>['AVAILABLE','LIMITED'].includes(r?.calculation?.quality_state)&&finite(r.calculation.value)?r.calculation.value:null;
 export function renderTimedEnergy(locale,hour,current,wake,earlier){
  const zh=locale==='zh-TW',vi=locale==='vi';
- const lines=[zh?`🔋 ${hour}:00 電量 ${current}`:vi?`🔋 ${hour}:00 Năng lượng ${current}`:`🔋 ${hour}:00 Energy ${current}`];
+ const icon=currentEnergyEmoji(current);
+ const lines=[zh?`${icon} ${hour}:00 電量 ${current}`:vi?`${icon} ${hour}:00 Năng lượng ${current}`:`${icon} ${hour}:00 Energy ${current}`];
  if(hour===15&&finite(wake))lines.push(zh?`起床 ${wake} → 到現在用掉 ${wake-current}`:vi?`Lúc thức dậy ${wake} → đã dùng ${wake-current}`:`At wake-up ${wake} → used ${wake-current} so far`);
  if(hour===18&&finite(earlier)){
   const difference=current-earlier;

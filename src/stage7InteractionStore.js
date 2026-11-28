@@ -71,13 +71,24 @@ export function createStage7InteractionStore({core,db,answerWindowMs=DAILY_ANSWE
   const token=(await client.execute({sql:'SELECT * FROM journal_callback_tokens WHERE user_id=? AND token_hash=?',args:[actor.control.userId,hash(callback.data.slice(3))]})).rows[0];
   if(!token||token.expires_at<=timestamp())return null;
   const row=await read(actor.control.userId,token.interaction_id),state=await core.assertControl(actor.control);
-  if(!readableRow(row)||row.revision!==token.revision||row.expires_at<=timestamp()||row.chat_id!==actor.chat||!row.message_id
+  const direct=JSON.parse(row?.diagnostics_json??'null')?.directAnswer;
+  const resumed=Boolean(recovery&&row?.state==='CONFIRM'&&row.correction_key===hash(callback.id)&&direct?.tokenRevision===token.revision&&direct?.action===token.action);
+  if(!readableRow(row)||row.revision!==token.revision&&!resumed||row.expires_at<=timestamp()||row.chat_id!==actor.chat||!row.message_id
    ||String(callback.message?.message_id)!==row.message_id||row.lifecycle_generation!==state.lifecycle_generation||row.auth_generation!==state.auth_generation
    ||row.timezone!==state.timezone||JSON.parse(row.diagnostics_json??'null')?.profileRevision!==await db.getProfileRevision(actor.control.userId)
    ||state.pending_purge_count!==0&&!(recovery&&row.correction_key===hash(callback.id))||row.registry_version!==JOURNAL_REGISTRY_VERSION)return null;
+  const batchId=JSON.parse(row.diagnostics_json??'null')?.dailyBatchParent;
+  if(batchId){
+   const parent=await read(row.user_id,batchId),batch=JSON.parse(parent?.diagnostics_json??'null')?.dailyBatch;
+   if(!readableRow(parent)||!['ISSUED','COMPLETED'].includes(parent.state)||parent.expires_at<=timestamp()||parent.chat_id!==actor.chat||parent.message_id!==row.message_id
+    ||parent.lifecycle_generation!==state.lifecycle_generation||parent.auth_generation!==state.auth_generation||parent.timezone!==state.timezone
+    ||JSON.parse(parent.diagnostics_json??'null')?.profileRevision!==actor.profileRevision||!batch?.ids?.includes(row.interaction_id))return null;
+   if((['YES','NO','NOT_SURE','SKIPPED','confirm','skipDetail'].includes(token.action)||token.action.startsWith('detail:'))
+    &&(batch.focus??batch.ids[batch.index])!==row.interaction_id)return null;
+  }
   const anchor=JSON.parse(row.diagnostics_json??'null')?.answerAnchor;
   if(anchor&&!row.logical_fact_id){const origin=await read(row.user_id,anchor.id);if(!readableRow(origin)||origin.revision!==anchor.revision||origin.kind==='DAILY'&&origin.state==='ISSUED'&&origin.expires_at<=timestamp())return null;}
-  return {row,action:token.action,receipt:hash(callback.id)};
+  return {row,action:resumed?'confirm':token.action,receipt:hash(callback.id)};
  }
  async function update(actor,row,patch){
   const state=await core.assertControl(actor.control);
@@ -116,6 +127,15 @@ export function createStage7InteractionStore({core,db,answerWindowMs=DAILY_ANSWE
    if(!row||row.chat_id!==actor.chat||row.lifecycle_generation!==actor.state.lifecycle_generation||row.auth_generation!==actor.state.auth_generation)fail('STAGE7_ACTOR_FENCED');
    if(row.message_id&&row.message_id!==String(messageId))fail('STAGE7_MESSAGE_BINDING_CONFLICT');
    await client.execute({sql:'UPDATE quick_action_interactions SET message_id=? WHERE user_id=? AND interaction_id=? AND message_id IS NULL',args:[String(messageId),row.user_id,id]});
+   const batch=JSON.parse(row.diagnostics_json??'null')?.dailyBatch;
+   if(batch){
+    if(batch.version!==1||!Array.isArray(batch.ids)||batch.ids.length>3)fail('STAGE7_BATCH_FENCED');
+    for(const childId of batch.ids){
+     const child=await read(row.user_id,childId);
+     if(JSON.parse(child?.diagnostics_json??'null')?.dailyBatchParent!==id)fail('STAGE7_BATCH_FENCED');
+     await bind(actor,childId,messageId);
+    }
+   }
   });
  }
  async function expired(actor){return {text:JOURNAL_COPY[presentationLocale(await db.getLocale(actor.control.userId))].expired};}

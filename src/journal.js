@@ -18,6 +18,7 @@
  * 之後若要精修，可以在 sleep 同步後重新對齊（目前刻意不做）。
  */
 
+import { JOURNAL_TOPICS, JOURNAL_TOPIC_ALIASES, journalTopicEvidence } from './journalTopicCatalog.js';
 import { localDate, localHour, addDays } from './time.js';
 import { requireUserId } from './userContext.js';
 import { log } from './logger.js';
@@ -27,11 +28,12 @@ import { t, formatLocalDate, formatNumber } from './localization.js';
 export const DAY_BOUNDARY_HOUR = 4;
 
 /** 允許的 category（DB 不設 CHECK，改由這裡把關，方便日後擴充）。 */
-export const CATEGORIES = [
+export const CATEGORIES = [...new Set([
   'alcohol', 'caffeine', 'late_meal', 'supplement', 'medication', 'sickness',
   'stress', 'travel', 'flight', 'location', 'late_sleep', 'exercise_note',
-  'sauna', 'massage', 'food', 'custom',
-];
+  'sauna', 'massage', 'food', 'custom', ...JOURNAL_TOPICS,
+])];
+export const CATEGORY_FACTOR_KEYS=Object.freeze(Object.fromEntries(CATEGORIES.map(category=>[category,({late_meal:'lateMeal',late_sleep:'lateSleep',exercise_note:'exercise'})[category]??category])));
 const CATEGORY_SET = new Set(CATEGORIES);
 
 /**
@@ -39,6 +41,7 @@ const CATEGORY_SET = new Set(CATEGORIES);
  * 例如 `/log magnesium 300mg` 的 magnesium 不是 category，是 supplement 的 subtype。
  */
 export const ALIASES = {
+  ...Object.fromEntries(Object.entries(JOURNAL_TOPIC_ALIASES).flatMap(([category,words])=>words.map(word=>[word,[category]]))),
   // 酒
   alcohol: ['alcohol'], beer: ['alcohol', 'beer'], wine: ['alcohol', 'wine'],
   whisky: ['alcohol', 'whisky'], sake: ['alcohol', 'sake'], drink: ['alcohol'],
@@ -81,9 +84,9 @@ export function healthDateFor(eventAt, timezone, { boundaryHour = DAY_BOUNDARY_H
 /** 「昨天」「今天」之類的相對詞 → 天數位移。null = 沒有相對詞。 */
 export function relativeDayOffset(text) {
   const t = String(text ?? '').toLowerCase();
-  if (/(前天|day before yesterday)/.test(t)) return -2;
-  if (/(昨晚|昨天|昨日|yesterday|last night)/.test(t)) return -1;
-  if (/(今天|今日|today|tonight|剛剛|just now)/.test(t)) return 0;
+  if (/(前天|day before yesterday|hôm kia)/.test(t)) return -2;
+  if (/(昨晚|昨天|昨日|yesterday|last night|hôm qua|tối qua)/.test(t)) return -1;
+  if (/(今天|今日|today|tonight|剛剛|just now|hôm nay|tối nay|vừa rồi)/.test(t)) return 0;
   return null;
 }
 
@@ -123,18 +126,21 @@ export function parseLogCommand(text, { now = new Date(), timezone = 'Asia/Taipe
     return { ok: false, error: 'empty', hint: '用法例如：/log alcohol 3 drinks' };
   }
 
-  const normalized = normalizeChineseNumbers(body);
+  const normalized = body;
   let tokens = normalized.split(/\s+/);
 
   // 相對日期可以放在最前面：/log 昨天 alcohol 3
-  let offset = relativeDayOffset(tokens[0]);
-  if (offset !== null) tokens = tokens.slice(1);
-  else offset = 0;
+  const datePrefix = /^(day before yesterday|last night|just now|hôm kia|hôm qua|tối qua|hôm nay|tối nay|vừa rồi|前天|昨晚|昨天|昨日|yesterday|今天|今日|today|tonight|剛剛)(?:\s+|$)/iu.exec(normalized);
+  const offset = datePrefix ? relativeDayOffset(datePrefix[1]) : 0;
+  if (datePrefix) tokens = normalized.slice(datePrefix[0].length).trim().split(/\s+/).filter(Boolean);
 
   if (!tokens.length) return { ok: false, error: 'no_category' };
 
+  const phrase = tokens.join(' ').toLowerCase();
+  const matched = Object.keys(ALIASES).sort((a,b)=>b.length-a.length).find(alias=>phrase===alias.toLowerCase()||phrase.startsWith(alias.toLowerCase()+' '));
+  const consumed = matched ? matched.split(/\s+/).length : 1;
   const key = tokens[0].toLowerCase().replace(/[-_\s]/g, '');
-  const alias = ALIASES[key] ?? ALIASES[tokens[0]] ?? null;
+  const alias = (matched ? ALIASES[matched] : null) ?? ALIASES[key] ?? ALIASES[tokens[0]] ?? null;
   let category = null;
   let subtype = null;
   if (alias) {
@@ -150,8 +156,9 @@ export function parseLogCommand(text, { now = new Date(), timezone = 'Asia/Taipe
     };
   }
 
-  const rest = tokens.slice(1).join(' ').trim();
-  const { numericValue = null, unit = null } = rest ? parseAmount(rest) : {};
+  if(!journalTopicEvidence(tokens.join(' '),category))return {ok:false,error:'topic_detail_required',category};
+  const rest = tokens.slice(consumed).join(' ').trim();
+  const { numericValue = null, unit = null } = rest ? parseAmount(normalizeChineseNumbers(rest)) : {};
 
   // 事件時間：有相對日期就用那天的中午（沒有更精確的資訊時最不會歸錯日）
   const eventAt = offset === 0
@@ -259,8 +266,7 @@ export function validateEvent(candidate, { now = new Date(), timezone = 'Asia/Ta
 const PUBLIC_CATEGORIES = new Set(CATEGORIES);
 
 export function labelForCategory(category, locale = 'zh-TW') {
-  const key = ({ late_meal:'lateMeal', late_sleep:'lateSleep', exercise_note:'exercise' })[category]
-    ?? category;
+  const key = CATEGORY_FACTOR_KEYS[category] ?? category;
   const known = PUBLIC_CATEGORIES.has(String(category ?? ''));
   return t(locale, known ? `factor.${key}` : 'journal.categoryUnknown');
 }

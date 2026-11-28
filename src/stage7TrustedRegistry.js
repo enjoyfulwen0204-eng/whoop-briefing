@@ -15,6 +15,13 @@ export async function trustedJournalFact(core,control,{interactionId,expectedRev
   ||row.lifecycle_generation!==state.lifecycle_generation||row.auth_generation!==state.auth_generation||row.timezone!==state.timezone
   ||!staged&&row.expires_at<=core.timestamp()||!['YES','NO'].includes(row.selected_choice)||typeof callbackReceipt!=='string'||callbackReceipt.length<16)fail('STAGE7_REGISTRY_AUTHORITY_INVALID');
  if(!staged&&JSON.parse(row.diagnostics_json??'null')?.profileRevision!==await profileRevision(core.client,control.userId,{initialize:false}))fail('STAGE7_REGISTRY_AUTHORITY_INVALID');
+ const batchId=JSON.parse(row.diagnostics_json??'null')?.dailyBatchParent;
+ if(batchId){
+  const parent=(await core.client.execute({sql:'SELECT * FROM quick_action_interactions WHERE user_id=? AND interaction_id=?',args:[control.userId,batchId]})).rows[0],batch=JSON.parse(parent?.diagnostics_json??'null')?.dailyBatch;
+  if(!readableRow(parent)||!['ISSUED','COMPLETED'].includes(parent.state)||!batch?.ids?.includes(row.interaction_id)
+   ||(batch.focus??batch.ids[batch.index])!==row.interaction_id||parent.lifecycle_generation!==state.lifecycle_generation||parent.auth_generation!==state.auth_generation
+   ||parent.timezone!==state.timezone||parent.target_date!==row.target_date||!staged&&parent.expires_at<=core.timestamp())fail('STAGE7_REGISTRY_AUTHORITY_INVALID');
+ }
  const recordedTimezone=row.kind==='QUICK'?JSON.parse(row.diagnostics_json??'null')?.recordedTimezone??row.timezone:row.timezone;
  const start=localMidnightUtc(row.target_date,recordedTimezone).toISOString(),end=localMidnightUtc(addDays(row.target_date,1),recordedTimezone).toISOString();
  if(start!==row.window_start||end!==row.window_end||Date.parse(end)>core.now().getTime())fail('STAGE7_TARGET_WINDOW_INVALID');

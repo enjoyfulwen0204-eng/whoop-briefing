@@ -48,7 +48,8 @@ export function createStage7Dispatcher({core,db,companion,provider,invitations=n
    await companion.interactions.insert('journal_delivery_attempts',{user_id:user.id,delivery_id:deliveryId,attempt_id:attemptId,attempt_number:attemptNumber,state:'DELIVERY_STARTED',started_at:at});
    // Refresh presentation from the current canonical locale without changing answer semantics.
    const card=weekly?.card??invitation?.card??await companion.card(actor,interaction);
-   return {status:'STARTED',actor,attemptId,card,interactionId:interaction?.interaction_id??null,weeklyProjectionDigest:weekly?.projectionDigest??null};
+   const batch=JSON.parse(interaction?.diagnostics_json??'null')?.dailyBatch;
+   return {status:'STARTED',actor,attemptId,card,interactionId:interaction?.interaction_id??null,questionCount:batch?.ids?.length??null,weeklyProjectionDigest:weekly?.projectionDigest??null};
   },workStepOptions('stage7.delivery.start',[user.id,deliveryId],{discardResult:true,replay:async()=>{
    // Replayed STARTED authority must never cause a second provider request.
    // Canonical state may prove settlement; an unfinished start stays closed.
@@ -67,6 +68,7 @@ export function createStage7Dispatcher({core,db,companion,provider,invitations=n
    await client.execute({sql:"UPDATE journal_prompt_deliveries SET state=?,message_id=?,revision=revision+1,updated_at=? WHERE user_id=? AND delivery_id=? AND state='DELIVERY_STARTED'",args:[state,messageId,timestamp(),user.id,deliveryId]});
    if(state==='DELIVERED'&&started.interactionId){try{await companion.interactions.bind(started.actor,started.interactionId,messageId);}catch{/* no health read or resend after lifecycle transition */}}
   },workStepOptions('stage7.delivery.settle',[user.id,deliveryId,started.attemptId,state,messageId],{discardResult:true}));
+  if(started.questionCount)log.info('journal_daily_batch_delivery',{status:state,question_count:started.questionCount});
   return {status:state,messageId,...(started.weeklyProjectionDigest?{deliveredNow:state==='DELIVERED'}:{})};
  }
  async function recover({user,chatId,deliveryId}){

@@ -1,3 +1,4 @@
+import {JOURNAL_TOPICS,journalTopicInText} from '../journalTopicCatalog.js';
 /**
  * 追問 / 多輪對話（Phase O）。
  *
@@ -19,7 +20,7 @@ import { log } from '../logger.js';
 import { t } from '../localization.js';
 
 /** 追問哪些 journal 類別可能解釋恢復變差。 */
-export const FOLLOW_UP_CATEGORIES = ['alcohol', 'sickness', 'travel', 'late_sleep', 'stress'];
+export const FOLLOW_UP_CATEGORIES = JOURNAL_TOPICS;
 
 export const followUpQuestion = (locale = 'zh-TW') => t(locale, 'conversation.followUp');
 
@@ -69,7 +70,7 @@ export function mentionsLoggableEvent(text) {
   // 先把會誤觸的詞遮掉，再比對。
   const masked = t.replace(/酒吧|酒店|酒精濃度|酒駕/g, '');
   return /(喝酒|喝了|喝完|飲酒|吃了|宵夜|熬夜|睡得?晚|沒睡|失眠|生病|不舒服|感冒|發燒|壓力|加班|出差|旅行|時差|按摩|三溫暖|運動|重訓|跑步|練)/
-    .test(masked);
+    .test(masked) || journalTopicInText(masked)!==null;
 }
 
 /**

@@ -57,12 +57,12 @@ for(const locale of ['zh-TW','en','vi'])test(`v33 original event sends one local
  card=await f.companion.handleNote({user:f.user,chatId:'123',text:'Synthetic optional detail'});
  assert.ok(card.text.includes(f.c.questions[1]));
  assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
- card=await f.tap(card,f.c.yes);card=await f.tap(card,f.c.confirm);
+ card=await f.tap(card,f.c.yes);
  const fact=(await f.db.raw.execute("SELECT * FROM journal_events WHERE fact_status='ACTIVE'")).rows[0];
  assert.equal(fact.health_date,'2026-09-17');assert.equal(fact.provenance_mode,'TRUSTED_REGISTRY');assert.equal(fact.exposure_state,'EXPOSED');
- card=await f.tap(card,f.c.edit);card=await f.tap(card,f.c.no);card=await f.tap(card,f.c.confirm);
+ card=await f.tap(card,f.c.edit);card=await f.tap(card,f.c.no);
  assert.equal((await f.db.raw.execute("SELECT exposure_state FROM journal_events WHERE fact_status='ACTIVE'")).rows[0].exposure_state,'CONFIRMED_UNEXPOSED');
- await f.tap(card,f.c.undo);assert.equal((await f.db.raw.execute("SELECT count(*) n FROM journal_events WHERE fact_status='ACTIVE'")).rows[0].n,0);
+ card=await f.tap(card,f.c.edit);await f.tap(card,f.c.undo);assert.equal((await f.db.raw.execute("SELECT count(*) n FROM journal_events WHERE fact_status='ACTIVE'")).rows[0].n,0);
 });
 for(const outcome of ['AMBIGUOUS','FAILED_DEFINITE','MALFORMED'])test(`original claim never gains another transport attempt after ${outcome}`,async t=>{
  const f=await fixture(t,{outcomes:[outcome]}),p=await f.prepare();const first=await f.dispatch(p.deliveryId);

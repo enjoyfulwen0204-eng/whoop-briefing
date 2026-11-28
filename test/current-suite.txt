@@ -12,10 +12,16 @@ test/round4-entry.test.js
 test/round4-v33-admission.test.js
 test/round4-no-resend.test.js
 test/round4-stage7-no-resend.test.js
+test/native-sqlite-fixture.test.js
 test/emergency-keywords.test.js
 test/b4-b1-owner.test.js
 test/account-self-service.test.js
+test/account-self-service-deactivation.test.js
+test/account-self-service-disconnect-family.test.js
+test/account-self-service-erasure.test.js
 test/family-sharing.test.js
+test/family-sharing-delivery.test.js
+test/family-sharing-boundaries.test.js
 test/on-demand-associations.test.js
 test/strain-recovery.test.js
 test/coach-morning-followups.test.js
@@ -31,6 +37,7 @@ test/companion-reply-boundary.test.js
 test/companion-decorate-localization.test.js
 test/stage7-cards.test.js
 test/stage7-journal.test.js
+test/stage7-journal-revision.test.js
 test/stage7-interaction.test.js
 test/stage7-preferences.test.js
 test/stage7-daily.test.js
@@ -66,3 +73,10 @@ test/e1b-job-current.test.js
 test/e1b-rehearsal-diagnostics.test.js
 test/e2-controls-current.test.js
 test/e2-energy-current.test.js
+test/e3-energy-current.test.js
+test/e3-selection-current.test.js
+test/e3-topics-current.test.js
+test/e3-journal-current.test.js
+test/e3-journal-recovery.test.js
+test/e3-journal-retraction.test.js
+test/e3-journal-edit.test.js

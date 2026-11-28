@@ -3,7 +3,7 @@ import {createStage7InteractionPrivacy} from './stage7InteractionPrivacy.js';
 import {createStage7WeeklyReview} from './stage7WeeklyReview.js';
 import {createStage7Companion} from './stage7Companion.js';
 import {fail,readableRow} from './phase4Core.js';
-import {TOPICS,JOURNAL_REGISTRY_VERSION,registryQuestion} from './stage7Registry.js';
+import {TOPICS,JOURNAL_REGISTRY_VERSION,registryQuestion,normalizeJournalNote} from './stage7Registry.js';
 
 /** Internal composition. Entry points must provide admitted Core and enforce rollout. */
 export async function createStage7Composition({core,stores,db,...options}){
@@ -13,7 +13,7 @@ export async function createStage7Composition({core,stores,db,...options}){
   const request=await core.transaction(async()=>{
    await core.assertControl(actor.control);
    const current=await companion.interactions.read(row.user_id,row.interaction_id);
-   if(current.state==='COMPLETED')return null;
+   if(['COMPLETED','AWAITING_DETAIL'].includes(current.state))return null;
    if(current.state!=='CONFIRM'||current.revision!==row.revision)fail('STAGE7_CAS_LOST');
    if(current.correction_key&&current.correction_key!==receipt)fail('STAGE7_CORRECTION_COMMAND_CONFLICT');
    await core.client.execute({sql:'UPDATE quick_action_interactions SET answered_at=COALESCE(answered_at,?),correction_key=COALESCE(correction_key,?) WHERE user_id=? AND interaction_id=? AND revision=?',args:[core.timestamp(),receipt,row.user_id,row.interaction_id,row.revision]});
@@ -44,11 +44,12 @@ export async function createStage7Composition({core,stores,db,...options}){
   const current=await companion.interactions.read(row.user_id,row.interaction_id);
   const fact=(await core.client.execute({sql:"SELECT privacy_artifact_id FROM journal_events WHERE user_id=? AND logical_fact_id=? AND revision=? AND fact_status='ACTIVE'",args:[row.user_id,id,revision]})).rows[0];
   if(!fact)fail('STAGE7_JOURNAL_NOT_COMMITTED');
-  const next=await companion.interactions.update(actor,current,{state:'COMPLETED',logical_fact_id:id,fact_revision:revision});
+  const next=await companion.interactions.update(actor,current,{state:JSON.parse(current.diagnostics_json??'null')?.afterSave==='DETAIL'?'AWAITING_DETAIL':'COMPLETED',logical_fact_id:id,fact_revision:revision});
   await companion.interactions.link('quick_action_interactions',next,'JOURNAL_FACT',fact.privacy_artifact_id);
   // Any cached card is explicitly linked to the accepted fact as well.
   const deliveries=(await core.client.execute({sql:'SELECT * FROM journal_prompt_deliveries WHERE user_id=? AND interaction_id=?',args:[row.user_id,row.interaction_id]})).rows;
   for(const delivery of deliveries)await companion.interactions.link('journal_prompt_deliveries',delivery,'JOURNAL_FACT',fact.privacy_artifact_id);
+  await companion.settleAnswer(actor,next);
  }
  async function finishMissing(actor,row){
   const staged=await core.transaction(async()=>{
@@ -70,7 +71,12 @@ export async function createStage7Composition({core,stores,db,...options}){
    // This row never held old answer/detail/note content or issued buttons.
    // Only independently submitted missingness survives canonical deletion.
    delete d.missingCorrection;d.profileRevision=actor.profileRevision;
-   return companion.interactions.update(actor,current,{state:intent.choice,selected_choice:intent.choice,timezone:(await core.assertControl(actor.control)).timezone,diagnostics_json:JSON.stringify(d)});
+   const next=await companion.interactions.update(actor,current,{state:intent.choice,selected_choice:intent.choice,timezone:(await core.assertControl(actor.control)).timezone,diagnostics_json:JSON.stringify(d)});
+   if(d.dailyBatchParent&&d.dailyBatchPreviousId){
+    await companion.replaceBatchAnswer(actor,{...next,interaction_id:d.dailyBatchPreviousId},next);
+    await companion.settleAnswer(actor,next);
+   }
+   return next;
   });
  }
  async function correctToMissing(actor,row,receipt,choice){
@@ -88,7 +94,7 @@ export async function createStage7Composition({core,stores,db,...options}){
    for(const old of obsolete)await interactionPrivacy.retract(actor.control,old);
    const issued=await companion.interactions.issue(actor,{category:current.category,targetDate:current.target_date,recordedTimezone:fact.recorded_timezone,
     semanticKey:core.keys.lookup(['stage7-missing-correction-v1',current.user_id,current.logical_fact_id,fact.revision,authority.lifecycle_generation,authority.auth_generation]),
-    diagnostics:{...(dailyAnswerKey?{dailyAnswerKey}:{}),missingCorrection:{logicalFactId:current.logical_fact_id,choice}}});
+    diagnostics:{...(dailyAnswerKey?{dailyAnswerKey,questionRotation:JSON.parse(current.diagnostics_json??'null')?.questionRotation??0}:{}),...(JSON.parse(current.diagnostics_json??'null')?.dailyBatchParent?{dailyBatchParent:JSON.parse(current.diagnostics_json).dailyBatchParent,dailyBatchIndex:JSON.parse(current.diagnostics_json).dailyBatchIndex,dailyBatchPreviousId:current.interaction_id}:{}),missingCorrection:{logicalFactId:current.logical_fact_id,choice}}});
    if(!issued.created)fail('STAGE7_QUESTION_SEMANTIC_RESERVED');
    await companion.interactions.bind(actor,issued.row.interaction_id,current.message_id);
    await companion.interactions.update(actor,current,{correction_key:receipt});
@@ -114,6 +120,23 @@ export async function createStage7Composition({core,stores,db,...options}){
  companion=createStage7Companion({core,stores,db,...options,onAccept:accepted,onUndo:undo,onWeekly:actor=>weekly.prepare(actor)});
  const weekly=createStage7WeeklyReview({core,stores,db,companion,associations:options.associations});
  const handle=companion.handle,handleNote=companion.handleNote;
+ async function resumeDirect(actor){
+  let recovered=null;
+  const rows=(await core.client.execute({sql:"SELECT * FROM quick_action_interactions WHERE user_id=? AND state='CONFIRM' AND correction_key IS NOT NULL AND content_state='PRESENT' AND (json_extract(diagnostics_json,'$.directAnswer') IS NOT NULL OR json_extract(diagnostics_json,'$.directNote')=1) ORDER BY created_at LIMIT 21",args:[actor.control.userId]})).rows;
+  if(rows.length>20)fail('STAGE7_RECOVERY_BOUNDS');
+  for(const row of rows){
+   const d=JSON.parse(row.diagnostics_json);
+   if(row.lifecycle_generation!==actor.state.lifecycle_generation||row.auth_generation!==actor.state.auth_generation||row.timezone!==actor.state.timezone
+    ||d.profileRevision!==actor.profileRevision||row.expires_at<=core.timestamp())continue;
+   if(d.dailyBatchParent){
+    const parent=await companion.interactions.read(row.user_id,d.dailyBatchParent),batch=JSON.parse(parent?.diagnostics_json??'null')?.dailyBatch;
+    if(!readableRow(parent)||!['ISSUED','COMPLETED'].includes(parent.state)||parent.expires_at<=core.timestamp()||!batch?.ids?.includes(row.interaction_id)||(batch.focus??batch.ids[batch.index])!==row.interaction_id)continue;
+   }
+   await accepted(actor,row,row.correction_key);
+   recovered=await companion.interactions.read(row.user_id,row.interaction_id);
+  }
+  return recovered;
+ }
  async function resumePending({user,chatId,callback=null}){
   const actor=await core.transaction(()=>companion.interactions.authenticate({user,chatId,callback,allowPendingPurge:true}));
   const missing=(await core.client.execute({sql:"SELECT * FROM quick_action_interactions WHERE user_id=? AND content_state='PRESENT' AND json_extract(diagnostics_json,'$.missingCorrection') IS NOT NULL ORDER BY created_at LIMIT 21",args:[user.id]})).rows;
@@ -133,7 +156,7 @@ export async function createStage7Composition({core,stores,db,...options}){
    await stores.privacy.redact(actor.control,purge.purge_id);await stores.privacy.complete(actor.control,purge.purge_id);
   }
   for(const row of missing){if(row.lifecycle_generation===actor.state.lifecycle_generation&&row.auth_generation===actor.state.auth_generation)await finishMissing(actor,row);}
-  if((await core.assertControl(actor.control)).pending_purge_count===0){for(const {row} of retired)await interactionPrivacy.retract(actor.control,row);return;}
+  if((await core.assertControl(actor.control)).pending_purge_count===0){for(const {row} of retired)await interactionPrivacy.retract(actor.control,row);return resumeDirect(actor);}
   const rows=(await core.client.execute({sql:'SELECT * FROM quick_action_interactions WHERE user_id=? AND correction_key IS NOT NULL ORDER BY created_at DESC LIMIT 20',args:[user.id]})).rows;
   for(const row of rows){
    if(row.lifecycle_generation!==actor.state.lifecycle_generation||row.auth_generation!==actor.state.auth_generation)continue;
@@ -148,9 +171,19 @@ export async function createStage7Composition({core,stores,db,...options}){
     });
    }
   }
+  return resumeDirect(actor);
  }
  return {...companion,decisions:createStage7DecisionStore({core,stores}),weekly,resumePending,handle:async input=>{
   if(input.callback||typeof input.text==='string'&&/^\/journal(?:@[A-Za-z0-9_]+)?\s*$/i.test(input.text.trim()))await resumePending(input);
   return handle(input);
- },handleNote};
+ },handleNote:async input=>{
+  if(typeof input.text!=='string'||input.text.trim().startsWith('/'))return null;
+  const recovered=await resumePending(input);
+  if(recovered&&JSON.parse(recovered.diagnostics_json??'null')?.directNote){
+   let note;try{note=normalizeJournalNote(input.text);}catch{}
+   const inputKey=input.requestKey??input.updateId;
+   if(note===recovered.note&&(inputKey===undefined||JSON.parse(recovered.diagnostics_json).directNoteKey===core.keys.lookup(['stage7-note-input-v1',input.user.id,String(inputKey)])))return companion.card(await companion.interactions.authenticate(input),recovered);
+  }
+  return handleNote(input);
+ }};
 }

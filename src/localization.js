@@ -1,3 +1,4 @@
+import { JOURNAL_TOPICS, JOURNAL_TOPIC_COPY } from './journalTopicCatalog.js';
 /** Application-owned Telegram copy. Missing translations fail closed. */
 import { mergeCatalogs } from './catalogMerge.js';
 import { BRIEFING_CATALOG } from './briefingCatalog.js';
@@ -72,6 +73,7 @@ const CORE_CATALOG = Object.freeze({
     'beta.associationEmerging': '{factor}可能與{metric}{direction}有關，仍在確認中。',
     'beta.directionHigher': '偏高', 'beta.directionLower': '偏低',
     'factor.alcohol':'飲酒','factor.caffeine':'咖啡因','factor.stress':'壓力',
+    ...Object.fromEntries(JOURNAL_TOPICS.flatMap((topic,index)=>['caffeine','alcohol','late_meal','exercise_note','travel','stress','late_sleep','sauna','sickness'].includes(topic)?[]:[['factor.'+topic,JOURNAL_TOPIC_COPY['zh-TW'].names[index]]])),
     'factor.lateMeal':'晚餐較晚','factor.lateSleep':'晚睡','factor.sickness':'身體不適',
     'factor.travel':'旅行','factor.exercise':'運動','factor.sauna':'三溫暖',
     'factor.supplement':'補充品','factor.medication':'用藥紀錄','factor.flight':'飛行',
@@ -132,6 +134,7 @@ const CORE_CATALOG = Object.freeze({
     'beta.associationEmerging': '{factor} may be associated with {direction} {metric}; the pattern is still being checked.',
     'beta.directionHigher': 'higher', 'beta.directionLower': 'lower',
     'factor.alcohol':'Alcohol','factor.caffeine':'Caffeine','factor.stress':'Stress',
+    ...Object.fromEntries(JOURNAL_TOPICS.flatMap((topic,index)=>['caffeine','alcohol','late_meal','exercise_note','travel','stress','late_sleep','sauna','sickness'].includes(topic)?[]:[['factor.'+topic,JOURNAL_TOPIC_COPY['en'].names[index]]])),
     'factor.lateMeal':'Late meals','factor.lateSleep':'Late bedtime','factor.sickness':'Illness',
     'factor.travel':'Travel','factor.exercise':'Exercise','factor.sauna':'Sauna',
     'factor.supplement':'Supplements','factor.medication':'Medication records','factor.flight':'Flights',
@@ -192,6 +195,7 @@ const CORE_CATALOG = Object.freeze({
     'beta.associationEmerging': '{factor} có thể liên quan đến {metric} {direction}; mối liên hệ này vẫn đang được kiểm tra.',
     'beta.directionHigher': 'cao hơn', 'beta.directionLower': 'thấp hơn',
     'factor.alcohol':'Việc uống rượu','factor.caffeine':'Caffeine','factor.stress':'Căng thẳng',
+    ...Object.fromEntries(JOURNAL_TOPICS.flatMap((topic,index)=>['caffeine','alcohol','late_meal','exercise_note','travel','stress','late_sleep','sauna','sickness'].includes(topic)?[]:[['factor.'+topic,JOURNAL_TOPIC_COPY['vi'].names[index]]])),
     'factor.lateMeal':'Ăn muộn','factor.lateSleep':'Đi ngủ muộn','factor.sickness':'Tình trạng ốm',
     'factor.travel':'Việc đi lại','factor.exercise':'Tập luyện','factor.sauna':'Xông hơi',
     'factor.supplement':'Thực phẩm bổ sung','factor.medication':'Việc dùng thuốc','factor.flight':'Chuyến bay',

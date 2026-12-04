@@ -24,6 +24,23 @@ import { AI_PURPOSE, COACH, PROMPT_VERSIONS, resolveModel } from './config.js';
 import { recordUsage, extractTokens } from './usage.js';
 import { log, describeError } from './logger.js';
 
+// Node 22 keeps every activated AsyncLocalStorage in a process-wide list.
+// Each async chain only needs the frames for coaches currently on its stack.
+const coachCalls = new AsyncLocalStorage();
+const coachSnapshots = new AsyncLocalStorage();
+function scopeForCoach(storage, owner) {
+  return {
+    getStore() {
+      for (let frame = storage.getStore(); frame; frame = frame.parent) {
+        if (frame.owner === owner) return frame.value;
+      }
+    },
+    run(value, operation) {
+      return storage.run({owner, value, parent: storage.getStore()}, operation);
+    },
+  };
+}
+
 export const SYSTEM_PROMPT = `你是使用者的私人健康教練，語氣像溫暖、專業、體貼的女教練。你會收到「程式已算好」的今日數據、個人基準、三級判斷結果、趨勢資訊。你只負責把這些用繁體中文、口語、溫暖但不啰嗦地講給使用者聽。
 
 規則：
@@ -224,7 +241,9 @@ export function createCoach({
   function parentBudgets() {
     return [...new Set([currentExecutionBudget(), executionBudget].filter(Boolean))];
   }
-  const calls = new AsyncLocalStorage(), snapshots = new AsyncLocalStorage();
+  const owner = Symbol();
+  const calls = scopeForCoach(coachCalls, owner);
+  const snapshots = scopeForCoach(coachSnapshots, owner);
   const revoked = () => { throw Object.assign(new Error('COACH_AUTHORITY_REVOKED'), {code:'COACH_AUTHORITY_REVOKED'}); };
   async function tenantProof(client = db?.raw) {
     if (!client || userId === null) return null;
@@ -262,14 +281,24 @@ export function createCoach({
     const signals = [...parentBudgets().map(budget => budget.signal), signal, calls.getStore()?.cancel.signal].filter(Boolean);
     return signals.length ? AbortSignal.any(signals) : undefined;
   }
-  async function providerSignal() {
-    await authority();
-    const timeout = Math.min(COACH.TIMEOUT_MS, ...parentBudgets().map(budget => budget.remainingMs()));
-    return AbortSignal.any([AbortSignal.timeout(Math.max(1, timeout)), ...[await cancellationSignal()].filter(Boolean)]);
-  }
   async function post(body) {
     await assertAiBudget({db,userId,environment:env,now:now()});
-    const requestSignal = await providerSignal();
+    await authority();
+    const timeout = Math.min(COACH.TIMEOUT_MS, ...parentBudgets().map(budget => budget.remainingMs()));
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(
+      new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+    ), Math.max(1, timeout));
+    timer.unref();
+    try {
+      const requestSignal = AbortSignal.any([deadline.signal, ...[await cancellationSignal()].filter(Boolean)]);
+      return await postWithSignal(body, requestSignal);
+    } finally {
+      // Release the request's async context as soon as the body has settled.
+      clearTimeout(timer);
+    }
+  }
+  async function postWithSignal(body, requestSignal) {
     await authority();
     const monitor=new AbortController();
     const polling=(async()=>{

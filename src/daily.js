@@ -250,6 +250,27 @@ export async function runDaily({
   const claiming = typeof db.claimReport === 'function';
   // claim / dedupe 的邏輯 key 一律含 userId：Alice 的 claim 不可阻塞 Bob
   const claimKey = { userId: uid, ...{ reportType: 'daily', localDateKey: healthDate } };
+  async function ambiguousResult({ observed = false, error, sleepId, cycleId } = {}) {
+    const result = {status: 'delivery_ambiguous', healthDate, localDate: healthDate, retryable: false};
+    if (error) result.error = error;
+    try {
+      result.newAmbiguity = await db.recordRun({
+        ...claimKey, healthDate, status: 'AMBIGUOUS', sleepId, cycleId, detail: error,
+      }, {observeAmbiguousAt: observed ? liveNow().toISOString() : null});
+    } catch (err) {
+      // Failure to persist is operationally unsafe. Let the next observation
+      // retry this marker, without reopening the send or recording a false repeat.
+      log.error('daily_ambiguity_record_failed', { health_date: healthDate, error: describeError(err) });
+      return result;
+    }
+    // An unconfirmed in-flight delivery remains unsafe for this tick, but
+    // only the observer that wrote the first marker records a new failure.
+    if (result.newAmbiguity === true) {
+      await recordEvaluation(BRIEFING_OUTCOME.FAILED, { reason: 'delivery_ambiguous' });
+      log.error('daily_delivery_ambiguous', { health_date: healthDate });
+    }
+    return result;
+  }
   let claim = { granted: true, owner: null };
   if (claiming) {
     claim = await db.claimReport({
@@ -265,11 +286,7 @@ export async function runDaily({
       //                 這是 fail-closed：寧可漏一次，也不要讓人收到兩份。
       //   claim_busy    別人正在做 → 下一輪再看
       if (claim.ambiguous) {
-        log.error('daily_claim_denied_ambiguous', { ...base, health_date: healthDate });
-        await recordEvaluation(BRIEFING_OUTCOME.FAILED, { reason: 'delivery_ambiguous' });
-        return {
-          status: 'delivery_ambiguous', healthDate, localDate: healthDate, retryable: false,
-        };
+        return ambiguousResult({observed: true});
       }
       log.info('daily_claim_denied', {
         health_date: healthDate, already_sent: claim.alreadySent,
@@ -432,22 +449,7 @@ export async function runDaily({
   if (delivery.result === DELIVERY_RESULT.AMBIGUOUS) {
     // ★ 這就是 H-01。Telegram 可能已經把晨報交給使用者了，只是我們證明不了。
     // claim 已經是終局狀態，排程**不會**再送一次。
-    await db.recordRun({
-      userId: uid,
-      reportType: 'daily',
-      localDateKey: healthDate,
-      healthDate,
-      sleepId: briefing.sleepId,
-      cycleId: briefing.cycleId,
-      status: 'AMBIGUOUS',
-      detail: delivery.error,
-    }, { throwOnError: false });
-    await recordEvaluation(BRIEFING_OUTCOME.FAILED, { reason: 'delivery_ambiguous' });
-    log.error('daily_delivery_ambiguous', { health_date: healthDate, error: delivery.error });
-    return {
-      status: 'delivery_ambiguous', healthDate, localDate: healthDate,
-      error: delivery.error, retryable: false,
-    };
+    return ambiguousResult({error: delivery.error, sleepId: briefing.sleepId, cycleId: briefing.cycleId});
   }
 
   const sent = { messageId: delivery.messageId };

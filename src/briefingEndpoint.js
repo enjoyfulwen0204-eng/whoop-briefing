@@ -94,6 +94,15 @@ export function createBriefingEndpoint({
         const code=['REQUEST_ID_CONFLICT','REQUEST_PENDING','REQUEST_SCOPE_PENDING','SYNC_HANDOFF_REJECTED','EXECUTION_CONFIG_CHANGED','RELEASE_CHECKOUT_MISMATCH','EXECUTION_STALE_REQUEST'].includes(error?.code)?error.code:'PHASE_EXECUTION_FAILED';
         return {status:code==='EXECUTION_STALE_REQUEST'?410:['REQUEST_ID_CONFLICT','REQUEST_PENDING','REQUEST_SCOPE_PENDING'].includes(code)?409:['SYNC_HANDOFF_REJECTED','RELEASE_CHECKOUT_MISMATCH'].includes(code)?403:503,
           body:{ok:false,error:code,...(code==='REQUEST_PENDING'&&Number.isSafeInteger(error.retryAfterMs)&&error.retryAfterMs>=0&&error.retryAfterMs<=225000?{retryAfterMs:error.retryAfterMs}:{})}};
+      } finally {
+        // Extras is the last common phase of every natural tick. Its owned DB
+        // has closed here. Use the same point on nights with optional analytics.
+        if (extras) {
+          try {
+            const {heapUsed, external, rss} = process.memoryUsage();
+            console.log(JSON.stringify({event: 'scheduler_round_memory', heapUsed, external, rss}));
+          } catch { /* Telemetry must not change the scheduler response. */ }
+        }
       }
     })();
     recent.set(requestId,{at,identity,promise});

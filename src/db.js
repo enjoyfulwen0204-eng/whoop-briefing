@@ -1157,26 +1157,57 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
   async function recordRun({
     userId, reportType, localDateKey, healthDate = null, sleepId = null, cycleId = null,
     telegramMessageId = null, status, detail = null,
-  }, { retries = 3, throwOnError = true } = {}) {
+  }, { retries = 3, throwOnError = true, observeAmbiguousAt = null } = {}) {
     const uid = requireUserId(userId, 'recordRun');
+    const dailyAmbiguity = reportType === 'daily' && status === 'AMBIGUOUS';
+    // Compare and insert in one write. A pre-upgrade evaluation may be the
+    // only record of a failure already counted. Backfill its permanent marker.
+    // A polling observer also rechecks the claim after any concurrent send.
+    const values = '?, ?, ?, ?, ?, ?, ?, ?, ?, ?';
+    const write = dailyAmbiguity
+      ? `SELECT ${values}
+           WHERE NOT EXISTS (SELECT 1 FROM report_runs
+             WHERE user_id=?1 AND report_type=?2 AND local_date=?3 AND status IN ('AMBIGUOUS','SENT'))
+             AND (?11 IS NULL OR EXISTS (SELECT 1 FROM report_claims
+               WHERE user_id=?1 AND report_type=?2 AND local_date=?3 AND telegram_sent_at IS NULL
+                 AND (delivery_state='AMBIGUOUS' OR (delivery_state='DELIVERY_STARTED' AND expires_at<=?11))))
+           RETURNING NOT EXISTS (SELECT 1 FROM briefing_evaluations
+             WHERE user_id=?1 AND report_type=?2 AND target_health_date=?3
+               AND outcome='FAILED' AND reason='delivery_ambiguous') AS new_ambiguity`
+      : `VALUES (${values})
+           ON CONFLICT(user_id,report_type,local_date) WHERE status='SENT' DO NOTHING`;
     const sql = `INSERT INTO report_runs
            (user_id, report_type, local_date, health_date, sleep_id, cycle_id,
             telegram_message_id, status, detail, sent_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(user_id,report_type,local_date) WHERE status='SENT' DO NOTHING`;
+          ${write}`;
     const args = [
       uid, reportType, localDateKey, healthDate, sleepId, cycleId,
       telegramMessageId, status, detail ? String(detail).slice(0, 500) : null,
       new Date().toISOString(),
     ];
+    if (dailyAmbiguity) args.push(observeAmbiguousAt);
 
     let lastErr;
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
         const inserted=await insertReportRun(uid,sql,args);
+        if (dailyAmbiguity) {
+          if (!observeAmbiguousAt || inserted.rows.length) return Number(inserted.rows[0]?.new_ambiguity) === 1;
+          // A no-op can also mean that the sender is still in flight, or
+          // released its claim after a definite failure. Only suppress a tick
+          // when the same occasion already has a durable outcome.
+          const known = await client.execute({
+            sql: `SELECT 1 FROM report_runs WHERE user_id=? AND report_type=? AND local_date=? AND status IN ('AMBIGUOUS','SENT')
+                  UNION ALL SELECT 1 FROM report_claims WHERE user_id=? AND report_type=? AND local_date=? AND telegram_sent_at IS NOT NULL
+                  UNION ALL SELECT 1 FROM briefing_evaluations WHERE user_id=? AND report_type=? AND target_health_date=?
+                    AND outcome='FAILED' AND reason='delivery_ambiguous' LIMIT 1`,
+            args: [uid, reportType, localDateKey, uid, reportType, localDateKey, uid, reportType, localDateKey],
+          });
+          return known.rows.length ? false : null;
+        }
         return inserted.rowsAffected===1;
       } catch (err) {
-        if (isDuplicateSentError(err)) {
+        if (!dailyAmbiguity && isDuplicateSentError(err)) {
           log.warn('record_run_duplicate', {
             user_id: uid, report_type: reportType, local_date: localDateKey, status,
           });
@@ -1401,7 +1432,7 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
     if(reportType==='daily_body_readiness')throw Error('BODY_MORNING_MARKER_API_REQUIRED');
     if (!outcome) throw new Error('recordBriefingEvaluation 需要 outcome');
     const at = evaluatedAt ?? new Date().toISOString();
-    await client.execute({
+    const save = () => client.execute({
       sql: `INSERT INTO briefing_evaluations
               (user_id, report_type, evaluated_at, local_date, target_health_date,
                outcome, reason, retryable, observation_age_minutes, report_run_id,
@@ -1417,11 +1448,28 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
               observation_age_minutes = excluded.observation_age_minutes,
               report_run_id = excluded.report_run_id,
               detail = excluded.detail,
-              updated_at = excluded.updated_at`,
+              updated_at = excluded.updated_at
+            WHERE briefing_evaluations.report_type != 'daily'
+               OR briefing_evaluations.outcome != 'FAILED'
+               OR briefing_evaluations.reason IS NOT 'delivery_ambiguous'
+               OR briefing_evaluations.target_health_date IS NULL
+               OR EXISTS (SELECT 1 FROM report_runs
+                 WHERE user_id=briefing_evaluations.user_id AND report_type='daily'
+                   AND local_date=briefing_evaluations.target_health_date AND status IN ('AMBIGUOUS','SENT'))`,
       args: [uid, reportType, at, localDate, targetHealthDate, outcome, reason,
         retryable ? 1 : 0, observationAgeMinutes, reportRunId,
         detail ? String(detail).slice(0, 500) : null, at, at],
     });
+    if (Number((await save()).rowsAffected) === 0) {
+      // A v33 evaluation might be the only record of an old ambiguity.
+      // Secure that day's marker before a READY, WAITING or later day replaces it.
+      const prior = await getBriefingEvaluation(uid, reportType);
+      if (prior?.outcome === 'FAILED' && prior.reason === 'delivery_ambiguous' && prior.targetHealthDate) {
+        await recordRun({userId: uid, reportType, localDateKey: prior.targetHealthDate,
+          healthDate: prior.targetHealthDate, status: 'AMBIGUOUS'});
+      }
+      await save();
+    }
     return true;
   }
 

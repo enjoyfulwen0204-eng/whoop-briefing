@@ -76,6 +76,15 @@ import { createReconciler, isReconcileDue } from './reconcile.js';
 /** 預測要往回看幾天的 daily_metrics（涵蓋訓練 + 時序切分所需的長度）。 */
 const PREDICTION_LOOKBACK_DAYS = 180;
 
+const unsafeReportStatuses = new Set(['telegram_failed', 'delivery_ambiguous', 'claim_busy', 'claim_lost']);
+
+export function reportFailureForTick(daily, weekly) {
+  const dailyUnsafe = unsafeReportStatuses.has(daily?.status);
+  const weeklyUnsafe = unsafeReportStatuses.has(weekly?.status);
+  const knownAmbiguity = daily?.status === 'delivery_ambiguous' && daily.newAmbiguity === false;
+  return {unsafe: dailyUnsafe || weeklyUnsafe, failed: (dailyUnsafe && !knownAmbiguity) || weeklyUnsafe};
+}
+
 /**
  * 判斷某個使用者現在有沒有事要做。**用該使用者自己的時區算**，
  * 所以 Alice（台北）與 Bob（紐約）在同一個 UTC 瞬間可能是不同的當地日期。
@@ -465,6 +474,9 @@ async function runForUserOwned({
   if (locale && !due.dailySettled) {
     try {
       out.daily = await traceExecutionOperation('DAILY_REPORT',async()=>await deps.morning?.daily(ctx)??daily(ctx));
+      if (readinessOnly && out.daily?.status === 'delivery_ambiguous' && out.daily.newAmbiguity !== false) {
+        out.errors.push({stage: 'daily', error: 'delivery_ambiguous'});
+      }
     } catch (err) {
       if (lifecycleRejected(err)) { out.skipped = 'account_inactive'; return out; }
       out.errors.push({ stage: 'daily', error: describeError(err) });
@@ -860,7 +872,7 @@ export async function runBriefing({ now = new Date(), deps = {}, triggerSource =
         summary.syncResults ??= []; summary.syncResults.push(sync);
 
         const reconciliation = v.reconciliation ?? null;
-        const reportUnsafe=[v.daily?.status,v.weekly?.status].some(status=>['telegram_failed','delivery_ambiguous','claim_busy','claim_lost'].includes(status));
+        const {unsafe: reportUnsafe, failed: reportFailed} = reportFailureForTick(v.daily, v.weekly);
         if(v.errors.length||reportUnsafe||sync.resources?.some(resource=>!['ok','throttled','scope_missing'].includes(resource.status))
           ||reconciliation?.failed||reconciliation?.fenced||reconciliation?.results?.some(result=>['backoff','claim_busy'].includes(result.reason)))summary.syncYieldSafe=false;
         if(reconciliation?.due&&reconciliation.complete!==true)summary.fastIncomplete=true;
@@ -883,7 +895,7 @@ export async function runBriefing({ now = new Date(), deps = {}, triggerSource =
         }
         if (v.skipped) summary.skipped += 1;
         if(v.deferred)summary.syncYieldRequested=true;
-        if (v.errors.length || reportUnsafe||!syncOk||v.deferred||reconciliation?.due&&reconciliation.complete!==true) summary.failed += 1;
+        if (v.errors.length || reportFailed||!syncOk||v.deferred||reconciliation?.due&&reconciliation.complete!==true) summary.failed += 1;
         else summary.ok += 1;
       } else {
         summary.syncYieldSafe=false;

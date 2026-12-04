@@ -28,7 +28,15 @@ test('actual extras auth/release/proof/identity checks reject before admitted wo
  assert.equal((await call(f.request,'bad')).status,401);
  assert.equal((await call({...f.request,releaseSha:'a'.repeat(40)})).status,403);
  assert.equal((await call({...f.request,configProof:'b'.repeat(64)})).status,503);assert.equal(calls,0);
+ const samples=[];
+ t.mock.method(console,'log',line=>{
+   const row=JSON.parse(line);
+   if(row.event==='scheduler_round_memory')samples.push(row);
+ });
  assert.equal((await call(f.request)).status,200);assert.equal((await call(f.request)).status,200);assert.equal(calls,1);
+ assert.equal(samples.length,1);
+ assert.deepEqual(Object.keys(samples[0]).sort(),['event','external','heapUsed','rss']);
+ for(const field of ['external','heapUsed','rss'])assert.ok(Number.isSafeInteger(samples[0][field])&&samples[0][field]>0);
 });
 test('companion never creates family or runs prediction; extras never creates companion, deferrals visible at HTTP 200',async t=>{
  const f=await fixture(t);let family=0,prediction=0,companion=0,briefUpdate=0,noSleep=0;

@@ -63,6 +63,7 @@ test/morning-content-current.test.js
 test/companion-progress-current.test.js
 
 test/morning-snapshot-current.test.js
+test/coach-scope-lifetime.test.js
 
 test/registration-current.test.js
 
@@ -80,3 +81,4 @@ test/e3-journal-current.test.js
 test/e3-journal-recovery.test.js
 test/e3-journal-retraction.test.js
 test/e3-journal-edit.test.js
+test/daily-ambiguous-count.test.js

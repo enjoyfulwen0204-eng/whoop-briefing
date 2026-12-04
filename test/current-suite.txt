@@ -36,6 +36,7 @@ test/companion-timing-policy.test.js
 test/companion-reply-boundary.test.js
 test/companion-decorate-localization.test.js
 test/stage7-cards.test.js
+test/stage7-store-lifetime.test.js
 test/stage7-journal.test.js
 test/stage7-journal-revision.test.js
 test/stage7-interaction.test.js

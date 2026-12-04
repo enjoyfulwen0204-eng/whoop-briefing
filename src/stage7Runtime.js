@@ -39,6 +39,27 @@ export function stage7Configuration(environment={}){
  if(![timing.coachAfterWakeMinimumHours,timing.coachAfterWakeMaximumHours,timing.journalGapHours].every(Number.isFinite)||timing.coachAfterWakeMinimumHours<4||timing.coachAfterWakeMaximumHours>6||timing.coachAfterWakeMinimumHours>timing.coachAfterWakeMaximumHours||timing.journalGapHours<2||timing.journalGapHours>6)fail('STAGE7_TIMING_CONFIG_INVALID');
  return Object.freeze({mode,dynamic,automatic:automatic==='on',userIds:Object.freeze(userIds),timing});
 }
+// Most scheduler ticks finish without reading a Phase 4 store. Keep the
+// original authority and repository composition together on first use.
+function stage7Stores(core) {
+ let stores;
+ const resolve = () => stores ??= composePhase4Stores(core);
+ return Object.freeze({
+  get withContext() { return resolve().withContext; },
+  get assertCurrent() { return resolve().assertCurrent; },
+  get root() { return resolve().root; },
+  get journal() { return resolve().journal; },
+  get privacy() { return resolve().privacy; },
+  get readArtifact() { return resolve().readArtifact; },
+  get insights() { return resolve().insights; },
+  get betaSummary() { return resolve().betaSummary; },
+  get captureControl() { return resolve().captureControl; },
+  get messages() { return resolve().messages; },
+  get slots() { return resolve().slots; },
+  get transport() { return resolve().transport; },
+ });
+}
+
 /** Production composition is separate from the closed synthetic entry point.
  * It owns no SYNC, DRAIN, pilot renewal or Foundation LIVE capability. */
 export async function createStage7Runtime({db,keys,env,environment={},admission,coachContext=null,now=()=>new Date()}={}){
@@ -47,7 +68,7 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
  const core=await buildPhase4Core({processing:{client:db.raw,transaction:db.transaction,withReadSnapshot:db.withProcessingReadSnapshot,assertFences:db.assertRuntimeFences,active:db.processingTransactionActive,afterCommit:db.afterProcessingCommit,afterCompletion:db.afterProcessingCompletion},keys,admission,now,
   authorizeMode(mode){if(mode!=='SHADOW')fail('PHASE4_LIVE_NOT_AUTHORIZED');}});
  if(![33,34,35].includes(core.schemaVersion))fail('STAGE7_V33_CONFIG_REQUIRED');
- const stores=composePhase4Stores(core),associations=createOnDemandAssociations({db,core,stores,now}),morningContext=createCompanionMorningContext({db,core,stores,now}),companion=await createStage7Composition({core,stores,db,associations}),coach=createCompanionCoach({core,stores,db,companion,coachContext,associations,morningContext}),invitations=createCompanionInvitation({core,stores,db,companion,coach,configuration:config.timing});
+ const stores=stage7Stores(core),associations=createOnDemandAssociations({db,core,stores,now}),morningContext=createCompanionMorningContext({db,core,stores,now}),companion=await createStage7Composition({core,stores,db,associations}),coach=createCompanionCoach({core,stores,db,companion,coachContext,associations,morningContext}),invitations=createCompanionInvitation({core,stores,db,companion,coach,configuration:config.timing});
  const proactiveJournal=createStage7ProactiveJournal({core,db,companion});
  const enrollment=config.dynamic?(betaRuntime(db)??createBetaEnrollment({db,keys,environment,now})):null;
  const eligible=async user=>enrollment?enrollment.eligible(user):Boolean(user&&config.userIds.includes(user.id)&&user.status==='ACTIVE');

@@ -83,3 +83,5 @@ test/e3-journal-recovery.test.js
 test/e3-journal-retraction.test.js
 test/e3-journal-edit.test.js
 test/daily-ambiguous-count.test.js
+test/e31-journal-transport.test.js
+test/e31-journal-expiry.test.js

@@ -7,7 +7,7 @@ import {createTelegram} from './telegram.js';
 import {checkLowEnergy} from './onDemandBodyAlerts.js';
 import {createBodyEnergyRuntime} from './bodyEnergyRuntime.js';
 import {onDemandBodyEnabled} from './onDemandBodyEnergy.js';
-import {createStage7ProactiveJournal,isProactiveJournalDelivery} from './stage7ProactiveJournal.js';
+import {dailyJournalCanSend} from './stage7ProactiveJournal.js';
 import {captureStage7Enrollment,assertStage7Enrollment} from './stage7Enrollment.js';
 import {confirmedMorningReceipt} from './confirmedMorningReceipt.js';
 import {isApprovedStage7Three} from './stage7Cohort.js';
@@ -16,6 +16,8 @@ import {composePhase4Stores} from './phase4Repositories.js';
 import {createStage7Composition} from './stage7Composition.js';
 import {createStage7Dispatcher} from './stage7Dispatcher.js';
 import {createStage7ProductionProvider} from './stage7TransportAuthority.js';
+import {createStage7DailyExpiry,STAGE7_CLOSED_CALLBACK,isClosedDailyCallback} from './stage7DailyExpiry.js';
+import {log} from './logger.js';
 import {createCompanionCoach,COACH_COPY} from './companionCoach.js';
 import {createCompanionInvitation} from './companionInvitation.js';
 import {companionEngagementBusy} from './companionEngagementGuard.js';
@@ -69,10 +71,10 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   authorizeMode(mode){if(mode!=='SHADOW')fail('PHASE4_LIVE_NOT_AUTHORIZED');}});
  if(![33,34,35].includes(core.schemaVersion))fail('STAGE7_V33_CONFIG_REQUIRED');
  const stores=stage7Stores(core),associations=createOnDemandAssociations({db,core,stores,now}),morningContext=createCompanionMorningContext({db,core,stores,now}),companion=await createStage7Composition({core,stores,db,associations}),coach=createCompanionCoach({core,stores,db,companion,coachContext,associations,morningContext}),invitations=createCompanionInvitation({core,stores,db,companion,coach,configuration:config.timing});
- const proactiveJournal=createStage7ProactiveJournal({core,db,companion});
  const enrollment=config.dynamic?(betaRuntime(db)??createBetaEnrollment({db,keys,environment,now})):null;
  const eligible=async user=>enrollment?enrollment.eligible(user):Boolean(user&&config.userIds.includes(user.id)&&user.status==='ACTIVE');
  const replies=createStage7ReplyAuthority({core,db,companion});
+ const expiry=createStage7DailyExpiry({core,db,companion});
  const beforeSend=async authority=>core.transaction(async()=>{
   const user=await db.getUser(authority.userId),currentConfig=stage7Configuration(environment);
   if(currentConfig.mode!=='on'||!await eligible(user)||!currentConfig.dynamic&&!currentConfig.userIds.includes(user.id))fail('STAGE7_ROLLOUT_FENCED');
@@ -80,15 +82,15 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   if(actor.state.lifecycle_generation!==authority.actor.state.lifecycle_generation||actor.state.auth_generation!==authority.actor.state.auth_generation||actor.profileRevision!==authority.actor.profileRevision)fail('STAGE7_ACTOR_FENCED');
   const row=(await core.client.execute({sql:'SELECT * FROM journal_prompt_deliveries WHERE user_id=? AND delivery_id=?',args:[user.id,authority.deliveryId]})).rows[0],prefs=await companion.preferences(actor);
   const paused=(await core.client.execute({sql:'SELECT notifications_paused FROM user_notification_preferences WHERE user_id=?',args:[user.id]})).rows[0];
-  const legacy=isProactiveJournalDelivery(row),interaction=row?.interaction_id?await companion.interactions.read(user.id,row.interaction_id):null;
-  if(legacy?!await proactiveJournal.authorized(actor,row,interaction,prefs):!currentConfig.automatic)fail('STAGE7_ROLLOUT_FENCED');
+  const interaction=row?.interaction_id?await companion.interactions.read(user.id,row.interaction_id):null;
+  if(!currentConfig.automatic)fail('STAGE7_ROLLOUT_FENCED');
   await assertStage7Enrollment({core,db,actor,row});
   if(!await companion.weekly.optionalSlotAvailable(actor,row))fail('STAGE7_DELIVERY_FENCED');
   if(!readableRow(row)||row.state!=='DELIVERY_STARTED'||row.preference_revision!==prefs.revision||row.expires_at<=core.timestamp()||paused?.notifications_paused
    ||inCompanionQuietHours(core.now(),actor.state.timezone,prefs.quiet_start,prefs.quiet_end)
-   ||row.kind==='DAILY'&&!legacy&&!prefs.daily_enabled||row.kind==='COACH'&&!prefs.coach_enabled||row.kind==='WEEKLY'&&!prefs.weekly_enabled
+   ||row.kind==='DAILY'&&(!prefs.daily_enabled||!await dailyJournalCanSend({db,row,interaction,actor}))||row.kind==='COACH'&&!prefs.coach_enabled||row.kind==='WEEKLY'&&!prefs.weekly_enabled
    ||await companionEngagementBusy({core,db,actor,excludeInteractionId:authority.interactionId}))fail('STAGE7_DELIVERY_FENCED');
-  if(row.kind==='DAILY'&&!legacy){
+  if(row.kind==='DAILY'){
    const proof=await confirmedMorningReceipt({core,actor,day:localDate(core.now(),actor.state.timezone)});
    const linked=proof&&(await core.client.execute({sql:"SELECT 1 FROM phase4_source_links WHERE user_id=? AND artifact_type='journal_prompt_deliveries' AND artifact_id=? AND source_type=? AND source_id=? AND unlinked_at IS NULL LIMIT 1",args:[user.id,row.privacy_artifact_id,proof.reportType,proof.reportSource]})).rows.length;
    if(!linked)fail('STAGE7_DELIVERY_FENCED');
@@ -103,12 +105,16 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   // reconcile canonical state; it cannot replay actor authority into Telegram.
   fail('STAGE7_DELIVERY_FENCED');
  }}));
- const provider=createStage7ProductionProvider({db,core,keys,admission,env,userIds:config.userIds,beforeSend,dynamicEligibility:enrollment?async id=>eligible(await db.getUser(id)):null}),dispatcher=createStage7Dispatcher({core,db,companion,provider,invitations,proactiveJournal});
+ const beforeDelete=async authority=>{
+  const rollout=stage7Configuration(environment);
+  return rollout.automatic&&(rollout.dynamic||rollout.userIds.includes(authority.userId))&&await expiry.authorizeDelete(authority);
+ };
+ const provider=createStage7ProductionProvider({db,core,keys,admission,env,userIds:config.userIds,beforeSend,beforeDelete,dynamicEligibility:enrollment?async id=>eligible(await db.getUser(id)):null}),dispatcher=createStage7Dispatcher({core,db,companion,provider,invitations});
  async function stage7Inbound(input){
   if(!await eligible(input.user)||(await db.getOnboarding(input.user.id))?.state!=='READY')return null;
   if(!input.callback&&associations.question(input.text))return null;
   const request={...input,requestKey:String(input.updateId)},reply=await coach.handle({...request,deferQuery:true})??await companion.handle(request)??await companion.handleNote(input);
-  return reply?{handled:true,reply}:null;
+  return reply?{handled:true,reply:reply===STAGE7_CLOSED_CALLBACK?null:reply}:null;
  }
  async function projectReply({user,chatId,reply}){
   if(!await eligible(user)||!reply)return null;
@@ -133,7 +139,9 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
  }
  async function stage7Reply(input){
   if(!await eligible(input.user)||!input.reply)return null;
-  const actor=await companion.interactions.authenticate(input),reply=await projectReply(input);
+  const actor=await companion.interactions.authenticate(input);
+  if(input.callback&&await isClosedDailyCallback(core,actor,input.callback))return null;
+  const reply=await projectReply(input);
   return replies.seal(actor,reply);
  }
  async function decorate({user,chatId,text,reply}){
@@ -169,10 +177,14 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   if(!stage7Configuration(environment).automatic)return {status:'AUTOMATIC_DISABLED'};
   const day=localDate(now(),user.timezone),actor=await companion.interactions.authenticate({user,chatId});
   if(!await captureStage7Enrollment({core,db,actor}))return {status:'ENROLLMENT_NOT_READY'};
+  if(!env.dryRun){
+   const {closed,deleted,failed}=await expiry.sweep({user,chatId,actor},provider.deleteExpiredCard);
+   if(closed||deleted||failed)log.info('journal_daily_batch_cleanup',{closed,deleted,failed});
+  }
   const locale=await db.getLocale(user.id),telegram=createTelegram({botToken:env.telegramBotToken,chatId,db,locale,dryRun:env.dryRun});
   // Health decisions precede all optional work; the shared durable count also
   // covers the separately running SYNC producer and uncertain delivery.
-  const health=await checkAndAct({db,userId:user.id,timezone:user.timezone,locale,telegram,chatId,expectedLifecycleGeneration:user.lifecycleGeneration,now:now(),proactiveJournal:sendProactiveJournal});
+  const health=await checkAndAct({db,userId:user.id,timezone:user.timezone,locale,telegram,chatId,expectedLifecycleGeneration:user.lifecycleGeneration,now:now()});
   const step=(name,run)=>runCompanionStep({db,keys,userId:user.id,step:name,run});
   let low=null;
   if(onDemandBodyEnabled(environment)){
@@ -198,17 +210,5 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   });
   return {insight:insightResult.status,health:health.reason,low:low?.status,daily:dailyResult.status,coach:coachResult.status,weekly:weeklyResult.status};
  }
- async function contextJournal({userId,chatId,healthDate,answer}){
-  const user=await db.getUser(userId);if(!await eligible(user))return null;
-  const card=await companion.prepareContextQuestion({user,chatId,healthDate});if(!card)return null;
-  const actor=await companion.interactions.authenticate({user,chatId});
-  return replies.seal(actor,{...card,text:`${answer}\n\n${card.text}`});
- }
- async function sendProactiveJournal({userId,chatId,eventId}){
-  const user=await db.getUser(userId);
-  if(!await eligible(user)||env.dryRun)return {status:'NOT_AUTHORIZED'};
-  const prepared=await proactiveJournal.prepare({user,chatId,eventId});
-  return prepared.deliveryId?dispatcher.dispatch({user,chatId,deliveryId:prepared.deliveryId}):prepared;
- }
- return Object.freeze({contextJournal,sendProactiveJournal,stage7Inbound,stage7Reply,decorate,sendReply,tick:input=>withAssociationTick(()=>tick(input)),associations,config,companion,coach,invitations,dispatcher});
+ return Object.freeze({stage7Inbound,stage7Reply,decorate,sendReply,tick:input=>withAssociationTick(()=>tick(input)),associations,config,companion,coach,invitations,dispatcher});
 }

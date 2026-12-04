@@ -1,51 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createOwnedFileDb} from '../src/db.js';
-import {fixtureKeys} from './localDb.js';
-import {buildPhase4Core} from '../src/phase4Core.js';
-import {composePhase4Stores} from '../src/phase4Repositories.js';
-import {createSchemaTransitionRuntimeProfile,SCHEMA_TRANSITION_PROFILE} from '../src/schemaTransitionProfile.js';
-async function syntheticPhase4Fixture(t,{targetVersion,now}){
- const directory=await mkdtemp(join(tmpdir(),'stage7-proactive-synthetic-'));
- const runtimeProfile=createSchemaTransitionRuntimeProfile({keys:fixtureKeys,environment:{PHASE4_EXECUTION_PROFILE:SCHEMA_TRANSITION_PROFILE}});
- const db=createOwnedFileDb({url:'file:'+join(directory,'fixture.db'),phase4Keys:fixtureKeys,runtimeProfile});
- t.after(async()=>{global.gc?.();await new Promise(r=>setImmediate(r));db.close();await rm(directory,{recursive:true,force:true});});
- await db.migrate({targetVersion});const admission=await db.admitRuntime();
- const core=await buildPhase4Core({processing:{client:db.raw,transaction:db.transaction,active:db.processingTransactionActive,afterCommit:db.afterProcessingCommit,afterCompletion:db.afterProcessingCompletion},keys:fixtureKeys,admission,now,authorizeMode(mode){assert.equal(mode,'SHADOW');}});
- for(const id of ['a','b']){await db.createUser({id,displayName:'Synthetic',timezone:'Asia/Taipei',status:'ACTIVE'},{now:now()});await core.initializeTenant(id,'SHADOW');}
- return {db,core,keys:fixtureKeys,stores:composePhase4Stores(core)};
-}
-import {createStage7Composition} from '../src/stage7Composition.js';
-import {createStage7ProactiveJournal} from '../src/stage7ProactiveJournal.js';
-import {createStage7Dispatcher,createSyntheticJournalTelegram} from '../src/stage7Dispatcher.js';
-import {JOURNAL_COPY} from '../src/stage7Registry.js';
-import {confirmedLegacyBrief} from './confirmedLegacyBriefFixture.js';
-
-async function fixture(t,{outcomes=[],locale='en',hour='04',category='alcohol',targetDate='2026-09-17'}={}){
- const f=await syntheticPhase4Fixture(t,{targetVersion:33,now:()=>new Date(`2026-09-19T${hour}:00:00Z`)});
- await f.db.linkTelegram({userId:'a',chatId:'123',now:f.core.now()});
- await f.db.linkTelegram({userId:'b',chatId:'456',now:f.core.now()});
- await f.db.saveTokens('a',{accessToken:'synthetic',refreshToken:'synthetic',expiresAt:new Date('2026-12-01'),scope:'offline',whoopUserId:'synthetic'},{now:f.core.now()});
- await f.db.setLocale('a',locale);await f.db.ensureOnboarding('a',{state:'READY',now:f.core.now()});
- const user=await f.db.getUser('a'),companion=await createStage7Composition(f),actor=await companion.interactions.authenticate({user,chatId:'123'});
- const proactiveJournal=createStage7ProactiveJournal({...f,companion}),provider=createSyntheticJournalTelegram({outcomes}),dispatcher=createStage7Dispatcher({...f,companion,provider,proactiveJournal});
- const claim=await f.db.claimProactiveEvent('a',{healthDate:'2026-09-18',idempotencyKey:'synthetic-original',decision:'ASK_CONTEXT',policyVersion:'synthetic',signals:[],reason:{question_category:category,question_target_date:targetDate}},{now:f.core.now(),expectedLifecycleGeneration:user.lifecycleGeneration});
- const prepare=()=>proactiveJournal.prepare({user,chatId:'123',eventId:claim.id});
- const dispatch=deliveryId=>dispatcher.dispatch({user,chatId:'123',deliveryId});
- let sequence=0;
- async function tap(reply,label,{chat='123',messageId=reply.editMessageId??701}={}){
-  const button=reply.replyMarkup.inline_keyboard.flat().find(b=>b.text.slice(b.text.indexOf(' ')+1)===label);assert.ok(button,label);
-  return companion.handle({user,chatId:chat,callback:{id:String(++sequence),data:button.callback_data,from:{id:Number(chat)},message:{message_id:Number(messageId),chat:{id:Number(chat),type:'private'}}}});
- }
- return {...f,user,actor,companion,proactiveJournal,provider,dispatcher,prepare,dispatch,tap,claim,c:JOURNAL_COPY[locale]};
-}
-for(const locale of ['zh-TW','en','vi'])test(`v33 original event sends one localized trusted keyboard; note/navigation create no fact (${locale})`,async t=>{
- const f=await fixture(t,{locale}),p=await f.prepare();assert.equal(p.status,'PROPOSED');
- assert.equal((await f.dispatch(p.deliveryId)).status,'DELIVERED');assert.equal((await f.dispatch(p.deliveryId)).status,'DELIVERED');assert.equal(f.provider.calls.length,1);
- let card=f.provider.calls[0];assert.match(card.text,/2026-09-17/);
+import {journalFixture as fixture} from './retainedProactiveJournalFixture.js';
+import {createRouter} from '../src/bot/router.js';
+import {composeAnswer} from '../src/bot/answer.js';
+import {shouldFollowUp} from '../src/bot/conversation.js';
+import {createHealthQuery} from '../src/healthQuery.js';
+import {journalCard} from '../src/stage7Cards.js';
+import {addDays} from '../src/time.js';
+import {selectDailyQuestions} from '../src/questionEngine.js';
+import {TOPICS} from '../src/stage7Registry.js';
+import {proactiveQuota} from '../src/proactiveQuota.js';
+import {DAILY_ANOMALY_CANDIDATE} from '../src/stage7ProactiveJournal.js';
+for(const locale of ['zh-TW','en','vi'])test(`retained v33 localized keyboard still accepts an answer; note/navigation create no fact (${locale})`,async t=>{
+ const f=await fixture(t,{locale}),old=await f.oldSingle();
+ assert.equal((await f.dispatch(old.deliveryId)).status,'DELIVERED');assert.equal(f.provider.calls.length,0);
+ let card=old.card;assert.match(card.text,/2026-09-17/);
  const buttons=card.replyMarkup.inline_keyboard.flat();
  for(const label of [f.c.yes,f.c.no,f.c.unsure,f.c.skip,f.c.note])assert.ok(buttons.some(b=>b.text.endsWith(label)));
  assert.ok(buttons.every(b=>/\p{Extended_Pictographic}/u.test(b.text)&&/^j7:[A-Za-z0-9_-]{32}$/.test(b.callback_data)));
@@ -64,62 +33,15 @@ for(const locale of ['zh-TW','en','vi'])test(`v33 original event sends one local
  assert.equal((await f.db.raw.execute("SELECT exposure_state FROM journal_events WHERE fact_status='ACTIVE'")).rows[0].exposure_state,'CONFIRMED_UNEXPOSED');
  card=await f.tap(card,f.c.edit);await f.tap(card,f.c.undo);assert.equal((await f.db.raw.execute("SELECT count(*) n FROM journal_events WHERE fact_status='ACTIVE'")).rows[0].n,0);
 });
-for(const outcome of ['AMBIGUOUS','FAILED_DEFINITE','MALFORMED'])test(`original claim never gains another transport attempt after ${outcome}`,async t=>{
- const f=await fixture(t,{outcomes:[outcome]}),p=await f.prepare();const first=await f.dispatch(p.deliveryId);
- assert.equal(first.status,outcome==='MALFORMED'?'AMBIGUOUS':outcome);await f.dispatch(p.deliveryId);assert.equal(f.provider.calls.length,1);
- assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
-});
-for(const category of ['stress','sickness'])test(`unsupported legacy ${category} is not moved or reinterpreted`,async t=>{
- const f=await fixture(t,{category,targetDate:'2026-09-19'});assert.equal((await f.prepare()).status,'UNSUPPORTED_OR_FENCED_QUESTION');assert.equal(f.provider.calls.length,0);
-});
-test('preserve an unanswered legacy question byte for byte and suppress new question',async t=>{
- const f=await fixture(t);await f.db.openPendingQuestion('a',{chatId:'123',question:'Synthetic old question',intent:'proactive_context',contextJson:{question_target_date:'2026-09-16'},ttlMs:3600000},{now:f.core.now()});
- const before=(await f.db.raw.execute('SELECT * FROM pending_questions')).rows;
- assert.equal((await f.prepare()).status,'INTERACTION_BUSY');assert.deepEqual((await f.db.raw.execute('SELECT * FROM pending_questions')).rows,before);
-});
-for(const gate of ['disabled','quiet','paused','excluded','not-ready'])test(`original legacy consent path remains fenced by ${gate}`,async t=>{
- const f=await fixture(t,{hour:gate==='quiet'?'16':'04'});
- if(gate==='disabled')await f.db.setProactiveEnabled('a',false,{now:f.core.now()});
- if(gate==='paused')await f.db.raw.execute("INSERT INTO user_notification_preferences(user_id,notifications_paused,created_at,updated_at) VALUES('a',1,'2026-09-19T04:00:00Z','2026-09-19T04:00:00Z') ON CONFLICT(user_id) DO UPDATE SET notifications_paused=1");
- if(gate==='excluded')await f.core.transaction(async()=>{const p=await f.companion.preferences(f.actor);await f.companion.changePreferences(f.actor,p,{excluded_topics_json:'["alcohol"]'});});
- if(gate==='not-ready')await f.db.raw.execute("UPDATE user_onboarding SET state='SYNCING' WHERE user_id='a'");
- assert.equal((await f.prepare()).status,'PREFERENCE_OR_ENROLLMENT_FENCED');assert.equal(f.provider.calls.length,0);
-});
-test('shared local delivery-day reservation blocks ordinary Daily and overlapping events',async t=>{
- const f=await fixture(t),p=await f.prepare();assert.equal(p.status,'PROPOSED');
- await f.core.transaction(async()=>{const pref=await f.companion.preferences(f.actor);await f.companion.changePreferences(f.actor,pref,{daily_enabled:1});});
- await confirmedLegacyBrief(f);
- const daily=await f.companion.prepareAfterBrief({user:f.user,chatId:'123',healthDay:'2026-09-19'});
- assert.equal(daily.status,'EXISTING');assert.equal(daily.deliveryId,p.deliveryId);
- assert.equal((await f.db.raw.execute('SELECT count(*) n FROM quick_action_interactions')).rows[0].n,1);
-});
-test('forged ownership, target mutation and stale preference revision cannot dispatch',async t=>{
- const f=await fixture(t),p=await f.prepare();
- await assert.rejects(f.proactiveJournal.prepare({user:await f.db.getUser('b'),chatId:'123',eventId:f.claim.id}),/ACTOR_FENCED/);
- await f.db.raw.execute("UPDATE quick_action_interactions SET target_date='2026-09-18' WHERE user_id='a'");
- assert.equal((await f.dispatch(p.deliveryId)).status,'SUPPRESSED');assert.equal(f.provider.calls.length,0);
-});
 test('unpunctuated unrelated questions keep normal routing and direct answers preserve the old target',async t=>{
- const f=await fixture(t),p=await f.prepare();await f.dispatch(p.deliveryId);
+ const f=await fixture(t);await f.oldSingle();
  for(const text of ['為什麼今天這麼累','why am I tired today','tại sao hôm nay tôi mệt'])assert.equal(await f.companion.handleNote({user:f.user,chatId:'123',text}),null);
  const reply=await f.companion.handleNote({user:f.user,chatId:'123',text:'Synthetic direct context'});
  assert.match(reply.text,/2026-09-17/);assert.ok(reply.text.includes(f.c.questions[1]));
  assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
 });
-test('reactive broad follow-up offers topic navigation without assuming a fact or overriding old questions',async t=>{
- const f=await fixture(t),card=await f.companion.prepareContextQuestion({user:f.user,chatId:'123',healthDate:'2026-09-18'});
- assert.equal(card.replyMarkup.inline_keyboard.length>5,true);
- const row=await f.companion.interactions.read('a',card.stage7InteractionId);assert.equal(row.target_date,'2026-09-17');assert.equal(row.category,null);assert.equal(row.selected_choice,null);
- assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
- assert.equal((await f.prepare()).status,'INTERACTION_BUSY');
-});
-test('preferences changed after reservation fence the original dispatch',async t=>{
- const f=await fixture(t),p=await f.prepare();
- await f.core.transaction(async()=>{const pref=await f.companion.preferences(f.actor);await f.companion.changePreferences(f.actor,pref,{excluded_topics_json:'["alcohol"]'});});
- assert.equal((await f.dispatch(p.deliveryId)).status,'SUPPRESSED');assert.equal(f.provider.calls.length,0);
-});
 test('an own keyboard rejects cross-user and stale clicks; unsure and skip never become negative facts',async t=>{
- const f=await fixture(t),p=await f.prepare();await f.dispatch(p.deliveryId);const card=f.provider.calls[0];
+ const f=await fixture(t),{card}=await f.oldSingle();
  const foreign=await f.companion.handle({user:await f.db.getUser('b'),chatId:'456',callback:{id:'foreign',from:{id:456},data:card.replyMarkup.inline_keyboard[0][0].callback_data,message:{message_id:701,chat:{id:456,type:'private'}}}});
  assert.equal(foreign.text,f.c.expired);let reply=await f.tap(card,f.c.unsure);
  const before=(await f.db.raw.execute('SELECT state,revision FROM quick_action_interactions')).rows[0];
@@ -127,7 +49,7 @@ test('an own keyboard rejects cross-user and stale clicks; unsure and skip never
  reply=await f.tap(reply,f.c.edit);await f.tap(reply,f.c.skip);
  assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
 });
-test('real Proactive detection routes its original claim to one keyboard and no new legacy pending row',async t=>{
+test('real Proactive detection records one dated candidate and promotes it into the single daily card',async t=>{
  const f=await fixture(t),{checkAndAct}=await import('../src/proactiveAgent.js');
  // Independent synthetic physiology: thirty-five baseline days, then two
  // persistently low HRV days. No accepted insight or episode is fabricated.
@@ -139,27 +61,92 @@ test('real Proactive detection routes its original claim to one keyboard and no 
  }
  for(let n=0;n<=35;n++)await day(n);
  await f.db.saveCapabilities('a',['hrv','rhr','recovery_score'].map(key=>({key,status:'SUPPORTED',reason:'synthetic'})),{expectedLifecycleGeneration:1,now:f.core.now()});
- // The generic fixture's unused original claim must not count as a delivered
- // observation or an artificial continuity signal for this separate pipeline.
- await f.db.raw.execute("UPDATE proactive_events SET decision='LOG_ONLY' WHERE id=1");
- const telegram={send(){throw Error('PLAIN_TEXT_SELECTION_MUST_NOT_SEND');}};
- const request={db:f.db,userId:'a',timezone:'Asia/Taipei',locale:'en',chatId:'123',expectedLifecycleGeneration:1,telegram,
-  proactiveJournal:async({eventId})=>{const p=await f.proactiveJournal.prepare({user:f.user,chatId:'123',eventId});return p.deliveryId?f.dispatch(p.deliveryId):p;}};
+ const telegram={send(){throw Error('LOCAL_TEST_PROVIDER_MUST_NOT_SEND_SINGLE');}};
+ const request={db:f.db,userId:'a',timezone:'Asia/Taipei',locale:'en',chatId:'123',expectedLifecycleGeneration:1,telegram};
  const first=await checkAndAct({...request,now:new Date('2026-09-18T04:00:00Z')});assert.equal(first.messageSent,false);
  await day(36);const result=await checkAndAct({...request,now:f.core.now()});
- assert.equal(result.decision,'ASK_CONTEXT');assert.equal(result.messageSent,true);assert.equal(f.provider.calls.length,1);
+ assert.equal(result.decision,'LOG_ONLY');assert.equal(result.reason,DAILY_ANOMALY_CANDIDATE);assert.equal(result.messageSent,false);
+ await checkAndAct({...request,now:f.core.now()});
+ const rows=(await f.db.raw.execute({sql:"SELECT * FROM proactive_events WHERE json_extract(reason_json,'$.reason')=?",args:[DAILY_ANOMALY_CANDIDATE]})).rows;
+ assert.equal(rows.length,1);assert.equal(rows[0].sent_at,null);assert.equal(rows[0].message_text,null);
+ assert.equal((await f.db.raw.execute('SELECT count(*) n FROM quick_action_interactions')).rows[0].n,0);
  assert.equal((await f.db.raw.execute('SELECT count(*) n FROM pending_questions')).rows[0].n,0);
- assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
- const event=(await f.db.raw.execute("SELECT * FROM proactive_events WHERE decision='ASK_CONTEXT'")).rows[0];
- assert.equal(event.outcome,'DELIVERED');assert.equal(JSON.parse(event.reason_json).question_target_date,'2026-09-18');
- assert.deepEqual(await f.db.listUnresolvableProactiveEvents('a',{olderThanIso:'2026-09-21T00:00:00Z'}),[]);
- await checkAndAct({...request,now:f.core.now()});assert.equal(f.provider.calls.length,1);
+ assert.deepEqual(await proactiveQuota(f.db.raw,{userId:'a',timezone:'Asia/Taipei',now:f.core.now()}),{total:0,health:0,ask:0});
+ // The same deviation formerly attached a topic-selection keyboard to this ordinary answer.
+ const text='我今天狀態怎樣',resultForUser=await createHealthQuery({db:f.db,userId:'a',timezone:'Asia/Taipei',now:f.core.now()}).todayStatus();
+ assert.equal(shouldFollowUp({result:resultForUser,journalCountForDay:0}),true);
+ let followUps=0;
+ const router=createRouter({db:f.db,journalFollowUp:()=>{followUps++;return {text:'legacy candidate menu'};}});
+ const answer=await router.handleQuestion({text,chatId:'123',t:f.core.now(),userId:'a',timezone:'Asia/Taipei',locale:'zh-TW'});
+ assert.equal(answer,await composeAnswer({question:text,result:resultForUser,locale:'zh-TW'}));assert.equal(followUps,0);
+ assert.equal((await f.db.raw.execute('SELECT count(*) n FROM quick_action_interactions')).rows[0].n,0);
+ await f.enableDaily();
+ const p=await f.prepare(),same=await f.prepare();assert.equal(p.deliveryId,same.deliveryId);
+ assert.equal(p.selections.length,3);assert.equal(p.selection.reason,'ANOMALY');
+ const legacyTarget=addDays(resultForUser.health_date,-1);
+ const menu=journalCard({kind:'QUICK',state:'ISSUED',category:null,target_date:legacyTarget},{locale:'en'});
+ const legacyTopics=menu.buttons.flat().map(b=>b.action).filter(action=>action.startsWith('category:')).map(action=>action.slice(9));
+ assert.equal(legacyTopics.length,19);assert.equal(p.selection.targetDate,legacyTarget);
+ assert.deepEqual(p.selection.candidates.map(candidate=>candidate.category).sort(),[...legacyTopics].sort());
+ const reason=JSON.parse(rows[0].reason_json);assert.equal(p.selection.category,reason.question_category);assert.equal(p.selection.targetDate,reason.question_target_date);
+ assert.equal((await f.dispatch(p.deliveryId)).status,'DELIVERED');
+ await f.dispatch(same.deliveryId);assert.equal(f.provider.calls.length,1);
+ assert.deepEqual(await proactiveQuota(f.db.raw,{userId:'a',timezone:'Asia/Taipei',now:f.core.now()}),{total:1,health:0,ask:0});
+ assert.equal((await f.db.raw.execute("SELECT count(*) n FROM phase4_source_links WHERE source_type='proactive_events' AND artifact_type='quick_action_interactions'")).rows[0].n,2);
 });
-test('simultaneous original-event preparations and dispatches reserve one question and one transport',async t=>{
- const f=await fixture(t),prepared=await Promise.all([f.prepare(),f.prepare()]);
- assert.equal(prepared[0].deliveryId,prepared[1].deliveryId);
- const results=await Promise.all(prepared.map(p=>f.dispatch(p.deliveryId)));
- assert.ok(results.some(r=>r.status==='DELIVERED'));assert.equal(f.provider.calls.length,1);
- assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_prompt_deliveries')).rows[0].n,1);
- assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_delivery_attempts')).rows[0].n,1);
+for(const gate of ['disabled','excluded','wrong-day','wrong-target','unsupported','redacted'])test('fenced anomaly retains ordinary E3 order: '+gate,async t=>{
+ const f=await fixture(t);
+ await f.claimCandidate(gate==='unsupported'?'stress':'alcohol');
+ if(gate==='disabled')await f.db.setProactiveEnabled('a',false,{now:f.core.now()});
+ if(gate==='wrong-day')await f.db.raw.execute("UPDATE proactive_events SET health_date='2026-09-18'");
+ if(gate==='wrong-target')await f.db.raw.execute("UPDATE proactive_events SET reason_json=json_set(reason_json,'$.question_target_date','2026-09-17')");
+ if(gate==='redacted')await f.db.raw.execute("UPDATE proactive_events SET content_state='REDACTED',source_linkage_state='COMPLETE',health_content_redacted_at='2026-09-19T03:00:00Z',health_date='[REDACTED]',signals_json='{}',reason_json='{}',message_text=NULL");
+ await f.enableDaily(gate==='excluded'?{excluded_topics_json:'["alcohol"]'}:{});
+ const p=await f.prepare();assert.equal(p.selections.length,3);assert.ok(p.selections.every(s=>s.reason!=='ANOMALY'));
+ if(gate==='excluded')assert.ok(!p.selections.some(s=>s.category==='alcohol'));
+});
+test('only three eligible topics may form a card; no smaller card falls back to a solo send',async t=>{
+ const f=await fixture(t);await f.claimCandidate('alcohol');
+ await f.enableDaily({excluded_topics_json:JSON.stringify(TOPICS.filter(c=>!['alcohol','travel'].includes(c)))});
+ assert.equal((await f.prepare()).status,'NO_APPROPRIATE_QUESTION');
+ assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_prompt_deliveries')).rows[0].n,0);
+});
+test('quiet hours and exhausted optional quota block even the highest priority anomaly',async t=>{
+ const quiet=await fixture(t,{hour:'15'});await quiet.claimCandidate('alcohol');await quiet.enableDaily();assert.equal((await quiet.prepare()).status,'QUIET_HOURS');
+ const f=await fixture(t);await f.claimCandidate('alcohol');await f.enableDaily();
+ for(const policyVersion of ['synthetic-health','on-demand-association-v1'])await f.db.claimProactiveEvent('a',{healthDate:f.healthDay,idempotencyKey:policyVersion,signals:[],decision:'NOTIFY',policyVersion},{now:f.core.now(),expectedLifecycleGeneration:1});
+ assert.equal((await f.prepare()).status,'OPTIONAL_DAILY_LIMIT');assert.equal(f.provider.calls.length,0);
+});
+test('changing proactive consent between selection and send fences the anomaly card',async t=>{
+ const f=await fixture(t);await f.claimCandidate('alcohol');await f.enableDaily();
+ const p=await f.prepare();assert.equal(p.selection.reason,'ANOMALY');
+ await f.db.setProactiveEnabled('a',false,{now:f.core.now()});
+ assert.equal((await f.dispatch(p.deliveryId)).status,'SUPPRESSED');assert.equal(f.provider.calls.length,0);
+});
+test('dated anomaly respects known facts, a prior explicit skip, and category cooldown before ranking',()=>{
+ const base={topics:TOPICS,healthDay:'2026-09-19',targetDate:'2026-09-18',anomalyCategory:'alcohol'};
+ const ordinary=selectDailyQuestions({...base,anomalyCategory:null});
+ const promoted=selectDailyQuestions(base);assert.equal(promoted[0].category,'alcohol');
+ assert.deepEqual(promoted.slice(1).map(s=>s.category),ordinary[0].candidates.filter(s=>s.category!=='alcohol').slice(0,2).map(s=>s.category));
+ for(const gate of [
+  {knownFacts:[{category:'alcohol',health_date:base.targetDate,fact_status:'ACTIVE',content_state:'PRESENT',exposure_state:'EXPOSED'}]},
+  {history:[{category:'alcohol',target_date:base.targetDate,state:'SKIPPED',selected_choice:'SKIPPED'}]},
+  {history:[{category:'alcohol',target_date:'2026-09-17',state:'ISSUED'}]},
+ ]){
+  const result=selectDailyQuestions({...base,...gate});assert.equal(result.length,3);
+  assert.ok(result.every(s=>s.category!=='alcohol'&&s.reason!=='ANOMALY'));
+ }
+});
+test('unrecognized answer to a pre-upgrade proactive question closes it without issuing a second question',async t=>{
+ const f=await fixture(t),now=f.core.now();
+ const claim=await f.db.claimProactiveEvent('a',{healthDate:f.healthDay,idempotencyKey:'legacy-proactive',signals:[],decision:'ASK_CONTEXT',policyVersion:'historical'},{now,expectedLifecycleGeneration:1});
+ const id=await f.db.openPendingQuestion('a',{chatId:'123',question:'old question',intent:'proactive_signal',contextJson:{proactive_event_id:claim.id,lifecycle_generation:1,question_target_date:f.targetDate},ttlMs:3600000},{now});
+ await f.db.markProactiveEventSent('a',claim.id,{pendingQuestionId:id},{now});
+ const router=createRouter({db:f.db,now:()=>now});
+ const reply=await router.route({text:'嗯嗯',chatId:'123',t:now,userId:'a',timezone:'Asia/Taipei',locale:'zh-TW'});
+ assert.equal(typeof reply,'string');assert.doesNotMatch(reply,/[?？]/);
+ const rows=(await f.db.raw.execute('SELECT status FROM pending_questions')).rows;
+ assert.equal(rows.length,1);assert.equal(rows[0].status,'ANSWERED');
+ assert.equal((await f.db.raw.execute('SELECT outcome FROM proactive_events')).rows[0].outcome,'NO_EXPLANATION_OFFERED');
+ assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
 });

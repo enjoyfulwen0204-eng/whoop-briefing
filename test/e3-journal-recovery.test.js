@@ -40,7 +40,7 @@ test('direct-answer accepted intent survives crash before fact write and advance
 });
 
 test('sickness YES is a registered answer and never an emergency symptom reply',async t=>{
- const f=await batchFixture(t,{topics:['sickness']}),sent=[],acks=[];
+ const f=await batchFixture(t,{topics:['sickness','alcohol','stress'],trackingTopics:['sickness']}),sent=[],acks=[];
  const processor=createUpdateProcessor({db:f.db,now:f.core.now,resolveUser:chatId=>f.db.resolveUserByChatId(chatId),
   stage7Inbound:async input=>{const reply=await f.companion.handle(input);return reply?{handled:true,reply}:null;},
   stage7Reply:async({user,chatId,reply})=>f.companion.card(await f.companion.interactions.authenticate({user,chatId}),await f.companion.interactions.read(user.id,reply.stage7InteractionId)),
@@ -52,7 +52,7 @@ test('sickness YES is a registered answer and never an emergency symptom reply',
  const outcome=await processor.processUpdate({update_id:14401,callback_query:callback});
  assert.equal(outcome.outcome,'processed');assert.equal(sent.length,1);assert.ok(acks.includes(callback.id));
  const result=sent[0];assert.equal(result.editMessageId,f.first.editMessageId);
- assert.match(result.text,/All 1 questions done/);assert.doesNotMatch(result.text,/emergency|urgent|119|911|緊急|cấp cứu/i);
+ assert.match(result.text,/2\/3/);assert.doesNotMatch(result.text,/emergency|urgent|119|911|緊急|cấp cứu/i);
  const facts=await activeFacts(f);assert.equal(facts.length,1);assert.equal(facts[0].category,'sickness');
 });
 

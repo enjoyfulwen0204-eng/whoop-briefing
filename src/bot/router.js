@@ -48,7 +48,7 @@ import {
 import * as experimentFlow from './experimentFlow.js';
 import { LANGUAGE_SELECTOR, t as translate } from '../localization.js';
 import {
-  shouldFollowUp, isNegativeAnswer, looksLikeQuestion,
+  isNegativeAnswer, looksLikeQuestion,
   mentionsLoggableEvent, isExplicitLogCommand, isSelfRecallQuestion,
 } from './conversation.js';
 
@@ -418,7 +418,7 @@ export function unavailableReply(result, locale = 'zh-TW') {
 }
 
 export function createRouter({
-  db, coachFor,bodyEnergy,associations,stage8,phase4Reader,journalFollowUp=null, now = () => new Date(), lookbackDays = 120,
+  db, coachFor,bodyEnergy,associations,stage8,phase4Reader, now = () => new Date(), lookbackDays = 120,
 }) {
   /**
    * 處理一則訊息，回傳要送出去的文字。
@@ -951,26 +951,6 @@ export function createRouter({
     const answer = await composeAnswer({ question: text, result, coach, locale });
     await coach?.assertSnapshot?.();
 
-    // ---- 需要的話發出追問（Phase O）----
-    try {
-      if (typeof db.openPendingQuestion === 'function' && result.health_date) {
-        const events = await db.getJournalEvents(userId, {
-          from: result.health_date, to: result.health_date,
-        });
-        if (shouldFollowUp({ result, journalCountForDay: events.length })) {
-          // A broad multi-topic NO cannot authorize an exposure fact. Offer
-          // the established topic menu, then its exact dated question instead.
-          if(journalFollowUp){const interactive=await journalFollowUp({userId,chatId,healthDate:result.health_date,answer});if(interactive)return interactive;}
-          // Without the trusted UI, retain the answer and ask no plain-text
-          // selection question. Existing unanswered legacy rows still route.
-          return answer;
-        }
-      }
-    } catch (err) {
-      // 追問失敗不影響已經算好的答案
-      log.warn('follow_up_failed', { error: describeError(err) });
-    }
-
     return answer;
   }
 
@@ -1156,19 +1136,6 @@ export function createRouter({
       subjectEstablished: true,
     });
     if (!nat.ok) {
-      // 只允許一次澄清追問——不能無止盡盤問使用者。
-      if (!pending.context?.clarified) {
-        const clarifyQuestion = translate(locale, 'router.proactiveClarify');
-        await db.openPendingQuestion(userId, {
-          chatId,
-          originalMessage: pending.originalMessage,
-          question: clarifyQuestion,
-          intent: PROACTIVE_QUESTION_INTENT,
-          contextJson: { ...pending.context, clarified: true },
-          ttlMs: TELEGRAM_BOT.PENDING_TTL_MS,
-        }, { now: t });
-        return clarifyQuestion;
-      }
       await closeOut(PROACTIVE_OUTCOME.NO_EXPLANATION_OFFERED);
       return translate(locale, 'router.proactiveNoAfterClarify');
     }

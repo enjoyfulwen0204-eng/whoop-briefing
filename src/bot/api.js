@@ -166,6 +166,16 @@ export function createTelegramApi({
      * 送達，也不重送，一律走模糊。
      */
     answerCallbackQuery: callbackQueryId => call('answerCallbackQuery',{callback_query_id:callbackQueryId},{timeoutMs:3_000}),
+    async deleteMessage(chatId, messageId) {
+      const id = Number(messageId);
+      if (!validMessageId(id) || String(id) !== String(messageId) ||
+          !validMessageId(Number(chatId)) || String(Number(chatId)) !== String(chatId)) {
+        throw new TelegramApiError('TELEGRAM_DELETE_ID_INVALID');
+      }
+      const deleted = await call('deleteMessage', {chat_id: chatId, message_id: id}, {timeoutMs: 5_000});
+      if (deleted !== true) throw new TelegramApiError('TELEGRAM_DELETE_ACK_INVALID');
+      return true;
+    },
     sendMessage: async (chatId, reply) => {
       const text=typeof reply==='string'?reply:reply?.text;
       if(typeof text!=='string'||!text)throw new TelegramApiError('TELEGRAM_REPLY_INVALID',{sendOutcome:SEND_OUTCOME.DEFINITE_FAILURE,sendStage:'preflight'});

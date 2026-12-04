@@ -185,7 +185,7 @@ function nextQuestionRotation(past){
  return new Set(past.map(h=>h.target_date)).size;
 }
 
-export function selectDailyQuestions({topics,trackingTopics=[],excludedTopics=[],history=[],knownFacts=[],healthDay,targetDate,signal=null}){
+export function selectDailyQuestions({topics,trackingTopics=[],excludedTopics=[],history=[],knownFacts=[],healthDay,targetDate,signal=null,anomalyCategory=null}){
  const progress=new Map(journalAssociationProgress({facts:knownFacts,topics,targetDate}).map(p=>[p.topic,p]));
  const candidates=topics.filter(c=>JOURNAL_CATEGORIES.includes(c)&&!excludedTopics.includes(c))
   .filter(c=>!knownFacts.some(f=>f.category===c&&f.health_date===targetDate&&f.fact_status==='ACTIVE'&&f.content_state==='PRESENT')
@@ -207,6 +207,12 @@ export function selectDailyQuestions({topics,trackingTopics=[],excludedTopics=[]
   }).filter(Boolean).sort((a,b)=>a.deficitPriority-b.deficitPriority
    ||(a.lastAsked??'').localeCompare(b.lastAsked??'')||b.tracking-a.tracking||Number(b.relevant)-Number(a.relevant)
    ||a.tie-b.tie||a.category.localeCompare(b.category));
+ // Promote one eligible dated anomaly. All other topics keep their E3 order.
+ const priority=candidates.findIndex(candidate=>candidate.category===anomalyCategory);
+ if(priority>=0){
+  const [first]=candidates.splice(priority,1);
+  candidates.unshift({...first,reason:'ANOMALY'});
+ }
  const ranking=candidates.map(({deficitPriority,...candidate})=>candidate);
  return ranking.slice(0,DAILY_QUESTION_COUNT).map(candidate=>({...candidate,targetDate,candidates:ranking,sampling:'ADAPTIVE_OBSERVATIONAL',policyVersion:DAILY_SELECTION_POLICY_VERSION}));
 }

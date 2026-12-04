@@ -1,6 +1,6 @@
 import {healthReminderTiming} from './healthReminderPolicy.js';
 import {localDate,localMidnightUtc} from './time.js';
-import {journalCard} from './stage7Cards.js';
+import {DAILY_ANOMALY_CANDIDATE} from './stage7ProactiveJournal.js';
 import {workStepOptions} from './phase4WorkStep.js';
 import {prepareReadOnly,settledReadPreparation} from './readOnlyPreparation.js';
 /**
@@ -96,7 +96,7 @@ export function fingerprintOf(anchorRow, metrics = MONITORED_METRICS) {
  *   `runForUser({ deps })` 的可注入慣例，開發/測試絕不打真的 Telegram）。
  */
 export async function checkAndAct({
-  db, userId, timezone, locale = 'zh-TW', telegram, chatId, expectedLifecycleGeneration, now = new Date(), proactiveJournal = null,
+  db, userId, timezone, locale = 'zh-TW', telegram, chatId, expectedLifecycleGeneration, now = new Date(),
 }) {
   const started=Date.now(),currentTime=()=>new Date(now.getTime()+Date.now()-started);
   const uid = requireUserId(userId, 'checkAndAct');
@@ -377,13 +377,11 @@ export async function checkAndAct({
     } else {
       questionCategory = selection.category;
       questionTargetDate = selection.targetDate ?? null;
-      messageText = journalCard({category:selection.category,target_date:selection.targetDate,state:'ISSUED'},{locale}).text;
+      // Store the dated candidate on the idempotent observation. Only the daily card reserves transport.
+      decision = {...decision, decision:PROACTIVE_DECISION.LOG_ONLY, reason:DAILY_ANOMALY_CANDIDATE, trigger:decision.reason};
     }
   }
 
-  if(decision.decision===PROACTIVE_DECISION.ASK_CONTEXT&&typeof proactiveJournal!=='function'){
-    decision={...decision,decision:PROACTIVE_DECISION.LOG_ONLY,reason:'interactive_journal_unavailable'};messageText=null;
-  }
   if (decision.decision === PROACTIVE_DECISION.NOTIFY) {
     messageText = buildNotifyMessage(decision.evaluatedSignal ?? signals[0], locale);
   }
@@ -422,29 +420,17 @@ export async function checkAndAct({
   }
 
   let messageSent = false;
-  if (messageText && telegram && isMessagingDecision(decision.decision)) {
-    if(decision.decision===PROACTIVE_DECISION.ASK_CONTEXT){
-      const result=typeof proactiveJournal==='function'&&chatId
-        ?await proactiveJournal({userId:uid,chatId,eventId:claim.id}):{status:'INTERACTIVE_JOURNAL_UNAVAILABLE'};
-      messageSent=result?.status==='DELIVERED';
-      if(messageSent)await db.transaction(async()=>{
-        await db.markProactiveEventSent(uid,claim.id,{}, {now});
-        await db.setProactiveState(uid,{lastCheckedHealthDate:anchorDate,lastFingerprint:fingerprint},owned);
-      },{...workStepOptions('proactive.delivery-settle',[uid,claim.id,anchorDate],{discardResult:true}),before:check,after:check});
-      // The durable Stage 7 delivery owns unknown acceptance and callback
-      // recovery. Never send a plain-text fallback or a second legacy question.
-    }else{
-      const sent=await telegram.send(messageText);
-      if(isSuppressedDelivery(sent)){
-        await db.releaseSuppressedProactiveEvent(uid,claim.id);
-        return {triggered:true,stage,decision:decision.decision,reason:decision.reason,signals,messageSent:false,suppressed:'stale_lifecycle'};
-      }
-      messageSent=true;
-      await db.transaction(async()=>{
-        await db.markProactiveEventSent(uid,claim.id,{}, {now});
-        await db.setProactiveState(uid,{lastCheckedHealthDate:anchorDate,lastFingerprint:fingerprint},owned);
-      },{...workStepOptions('proactive.delivery-settle',[uid,claim.id,anchorDate],{discardResult:true}),before:check,after:check});
+  if (messageText && telegram && decision.decision===PROACTIVE_DECISION.NOTIFY) {
+    const sent=await telegram.send(messageText);
+    if(isSuppressedDelivery(sent)){
+      await db.releaseSuppressedProactiveEvent(uid,claim.id);
+      return {triggered:true,stage,decision:decision.decision,reason:decision.reason,signals,messageSent:false,suppressed:'stale_lifecycle'};
     }
+    messageSent=true;
+    await db.transaction(async()=>{
+      await db.markProactiveEventSent(uid,claim.id,{}, {now});
+      await db.setProactiveState(uid,{lastCheckedHealthDate:anchorDate,lastFingerprint:fingerprint},owned);
+    },{...workStepOptions('proactive.delivery-settle',[uid,claim.id,anchorDate],{discardResult:true}),before:check,after:check});
   }
 
   // 事件已經 claim 成功（不管有沒有真的送出訊息），這個 health_date 就算

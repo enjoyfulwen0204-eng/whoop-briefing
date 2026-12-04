@@ -4,18 +4,19 @@ import {looksLikeQuestion} from './bot/conversation.js';
 import {extractMetric,METRIC_KEYWORDS} from './bot/intent.js';
 import {captureStage7Enrollment} from './stage7Enrollment.js';
 import {confirmedMorningReceipt} from './confirmedMorningReceipt.js';
-import {companionEngagementBusy} from './companionEngagementGuard.js';
+import {activeQuestionLane,companionEngagementBusy} from './companionEngagementGuard.js';
 import {COACH_TOPICS} from './companionCoach.js';
 import {inStage7QuietHours as inCompanionQuietHours} from './companionTimingPolicy.js';
 import {labelForCategory} from './journal.js';
 import {createStage7InteractionStore} from './stage7InteractionStore.js';
-import {selectDailyQuestions} from './questionEngine.js';
+import {dailyAnomalyCandidate} from './stage7ProactiveJournal.js';
+import {selectDailyQuestions,DAILY_QUESTION_COUNT} from './questionEngine.js';
 import {readJournalAssociationFacts} from './journalAssociationProgress.js';
 import {createStage7DailyBatch,dailyBatch,dailyBatchParent} from './stage7DailyBatch.js';
 import {readableRow,fail} from './phase4Core.js';
 import {TOPICS,DETAILS,DAILY_POLICY_VERSION,registryQuestion,normalizeJournalNote,JOURNAL_COPY,presentationLocale} from './stage7Registry.js';
 import {isJournalCallback} from './stage7Cards.js';
-import {localDate,addDays,localMidnightUtc} from './time.js';
+import {localDate,addDays} from './time.js';
 
 // Same stale-reference allowlist as stage8MorningIntelligence. These codes are
 // recoverable only when raised by the optional daily-selection context below.
@@ -173,7 +174,7 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
     const healthDay=localDate(core.now(),actor.state.timezone),dayKey=core.keys.lookup(['journal-day-v1',user.id,healthDay]);
     let day=(await client.execute({sql:'SELECT * FROM quick_action_interactions WHERE user_id=? AND day_key=?',args:[user.id,dayKey]})).rows[0];
     if(!day){day=(await interactions.issue(actor,{kind:'DAILY',semanticKey:core.keys.lookup(['daily-journal-v1',user.id,healthDay,DAILY_POLICY_VERSION]),dayKey,targetDate:addDays(healthDay,-1),reason:'USER_SKIP'})).row;}
-    if(day.state!=='COMPLETED')await interactions.update(actor,day,{state:'SKIPPED',selected_choice:'SKIPPED',answered_at:timestamp()});
+    if(!['COMPLETED','EXPIRED','SKIPPED','UNDONE'].includes(day.state))await interactions.update(actor,day,{state:'SKIPPED',selected_choice:'SKIPPED',answered_at:timestamp()});
     return {text:JOURNAL_COPY[presentationLocale(await db.getLocale(user.id))].skipToday,editMessageId:row.message_id,replyMarkup:{inline_keyboard:[]}};
    }
    if(action==='weekly')return onWeekly?{...await onWeekly(actor),editMessageId:row.message_id,replyMarkup:{inline_keyboard:[]}}:interactions.expired(actor);
@@ -252,12 +253,16 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
      return card(actor,prior);
     }
    }
-   if((await client.execute({sql:"SELECT 1 FROM pending_questions WHERE user_id=? AND status='OPEN' UNION ALL SELECT 1 FROM phase4_question_interaction_slots WHERE user_id=? AND state IN ('RESERVED','DELIVERY_STARTED','AMBIGUOUS_WAIT','AWAITING_ANSWER')",args:[user.id,user.id]})).rows.length)return null;
+   if(await activeQuestionLane(core,user.id))return null;
    const rows=(await client.execute({sql:`SELECT q.* FROM quick_action_interactions q WHERE q.user_id=? AND q.chat_id=? AND q.expires_at>?
+    AND (json_extract(q.diagnostics_json,'$.dailyBatchParent') IS NULL OR EXISTS(
+      SELECT 1 FROM quick_action_interactions p WHERE p.user_id=q.user_id AND p.interaction_id=json_extract(q.diagnostics_json,'$.dailyBatchParent')
+      AND p.content_state='PRESENT' AND p.state IN ('ISSUED','COMPLETED') AND p.expires_at>?
+      AND EXISTS(SELECT 1 FROM json_each(p.diagnostics_json,'$.dailyBatch.ids') WHERE value=q.interaction_id)))
     AND (q.state='NOTE' OR q.state='ISSUED' AND q.selected_choice IS NULL AND q.message_id IS NOT NULL
       AND EXISTS(SELECT 1 FROM journal_prompt_deliveries d WHERE d.user_id=q.user_id AND d.interaction_id=q.interaction_id AND d.state='DELIVERED'
         AND json_valid(d.schedule_json) AND json_extract(d.schedule_json,'$.source')='legacy-proactive-journal-v1'))
-    ORDER BY q.created_at DESC LIMIT 2`,args:[user.id,String(chatId),timestamp()]})).rows;
+    ORDER BY q.created_at DESC LIMIT 2`,args:[user.id,String(chatId),timestamp(),timestamp()]})).rows;
    if(rows.length!==1)return null;const row=rows[0];
    // A direct answer may add context to the original dated question, but is
    // never parsed as a YES/NO fact. Unrelated questions keep normal routing.
@@ -276,17 +281,6 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    await batches.answered(actor,current);return card(actor,current);
   });
   return result?.accept?finishAccepted(result.actor,result.row,result.receipt):result;
- }
- async function prepareContextQuestion({user,chatId,healthDate}){
-  return transaction(async()=>{
-   const actor=await interactions.authenticate({user,chatId});
-   if(!/^\d{4}-\d{2}-\d{2}$/.test(healthDate??''))return null;
-   const targetDate=addDays(healthDate,-1);
-   if(localMidnightUtc(addDays(targetDate,1),actor.state.timezone)>core.now())return null;
-   if(await companionEngagementBusy({core,db,actor,includeConversation:false}))return null;
-   const issued=await interactions.issue(actor,{targetDate,semanticKey:core.keys.lookup(['reactive-context-journal-v1',user.id,healthDate,localDate(core.now(),actor.state.timezone),actor.state.lifecycle_generation,actor.state.auth_generation,actor.profileRevision])});
-   return card(actor,issued.row);
-  });
  }
  async function prepareAfterBriefAttempt({user,chatId,healthDay,signal=null,metricSeries=[]},omitOptionalContext=false){
   return transaction(async()=>{
@@ -325,16 +319,22 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
      }
     }catch(error){if(error&&typeof error==='object'&&optionalContextCodes.has(error.code??error.message))optionalContextFailures.add(error);throw error;}
    }
-   const selected=selectDailyQuestions({topics:TOPICS,trackingTopics:JSON.parse(prefs.topics_json),excludedTopics:JSON.parse(prefs.excluded_topics_json),history,knownFacts:facts,healthDay,targetDate,signal,metricSeries});
-   if(!selected.length)return {status:'NO_APPROPRIATE_QUESTION'};
+   const anomaly=await dailyAnomalyCandidate({db,actor,healthDay,targetDate});
+   const selected=selectDailyQuestions({topics:TOPICS,trackingTopics:JSON.parse(prefs.topics_json),excludedTopics:JSON.parse(prefs.excluded_topics_json),history,knownFacts:facts,healthDay,targetDate,signal,metricSeries,anomalyCategory:anomaly?.category});
+   if(selected.length!==DAILY_QUESTION_COUNT)return {status:'NO_APPROPRIATE_QUESTION'};
    const issued=await batches.issue(actor,{semanticKey:semantic,dayKey,targetDate,selections:selected}),reply=await card(actor,issued.row),at=timestamp();
    // Every copied selection statistic is a descendant of all inputs, including
    // observations that suppressed an option. Deletion/correction scrubs it.
+   const usedAnomaly=selected[0].reason==='ANOMALY';
+   if(usedAnomaly){
+    const first=await interactions.read(user.id,dailyBatch(issued.row).ids[0]);
+    for(const row of [issued.row,first])await interactions.link('quick_action_interactions',row,'proactive_events',anomaly.privacy_artifact_id);
+   }
    for(const fact of facts)await interactions.link('quick_action_interactions',issued.row,'JOURNAL_FACT',fact.privacy_artifact_id);
    for(const previous of history)await interactions.link('quick_action_interactions',issued.row,'quick_action_interactions',previous.privacy_artifact_id);
    for(const id of contextSources)await interactions.link('quick_action_interactions',issued.row,'evidence_items',id);
    const delivery={user_id:user.id,delivery_id:core.newId(),interaction_id:issued.row.interaction_id,semantic_key:semantic,occasion_key:occasion,kind:'DAILY',execution_mode:'SHADOW',state:'PROPOSED',payload_json:JSON.stringify(reply),
-    schedule_json:JSON.stringify({enrollment:await captureStage7Enrollment({core,db,actor})}),
+    schedule_json:JSON.stringify({enrollment:await captureStage7Enrollment({core,db,actor}),...(usedAnomaly?{anomalyCandidate:true}:{})}),
     lifecycle_generation:actor.state.lifecycle_generation,auth_generation:actor.state.auth_generation,chat_id:actor.chat,preference_revision:prefs.revision,created_at:at,updated_at:at,expires_at:issued.row.expires_at,...interactions.privacyFields(actor.state)};
    await interactions.insert('journal_prompt_deliveries',delivery);await interactions.link('journal_prompt_deliveries',delivery);
    await interactions.link('journal_prompt_deliveries',delivery,proof.reportType,proof.reportSource);
@@ -355,6 +355,6 @@ export function createStage7Companion({core,stores,db,onAccept=null,onUndo=null,
    return prepareAfterBriefAttempt(request,true);
   }
  }
- return {handle,handleNote,prepareContextQuestion,prepareAfterBrief,preferences,changePreferences,interactions,ownFacts,card,
+ return {handle,handleNote,prepareAfterBrief,preferences,changePreferences,interactions,ownFacts,card,
   settleAnswer:batches.answered,replaceBatchAnswer:batches.replace};
 }

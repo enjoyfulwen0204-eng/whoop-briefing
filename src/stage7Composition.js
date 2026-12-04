@@ -2,6 +2,8 @@ import {createStage7DecisionStore} from './stage7DecisionStore.js';
 import {createStage7InteractionPrivacy} from './stage7InteractionPrivacy.js';
 import {createStage7WeeklyReview} from './stage7WeeklyReview.js';
 import {createStage7Companion} from './stage7Companion.js';
+import {canResumeDirectAnswer,dailyBatchParent} from './stage7DailyBatch.js';
+import {isClosedDailyCallback,STAGE7_CLOSED_CALLBACK} from './stage7DailyExpiry.js';
 import {fail,readableRow} from './phase4Core.js';
 import {TOPICS,JOURNAL_REGISTRY_VERSION,registryQuestion,normalizeJournalNote} from './stage7Registry.js';
 
@@ -125,13 +127,8 @@ export async function createStage7Composition({core,stores,db,...options}){
   const rows=(await core.client.execute({sql:"SELECT * FROM quick_action_interactions WHERE user_id=? AND state='CONFIRM' AND correction_key IS NOT NULL AND content_state='PRESENT' AND (json_extract(diagnostics_json,'$.directAnswer') IS NOT NULL OR json_extract(diagnostics_json,'$.directNote')=1) ORDER BY created_at LIMIT 21",args:[actor.control.userId]})).rows;
   if(rows.length>20)fail('STAGE7_RECOVERY_BOUNDS');
   for(const row of rows){
-   const d=JSON.parse(row.diagnostics_json);
-   if(row.lifecycle_generation!==actor.state.lifecycle_generation||row.auth_generation!==actor.state.auth_generation||row.timezone!==actor.state.timezone
-    ||d.profileRevision!==actor.profileRevision||row.expires_at<=core.timestamp())continue;
-   if(d.dailyBatchParent){
-    const parent=await companion.interactions.read(row.user_id,d.dailyBatchParent),batch=JSON.parse(parent?.diagnostics_json??'null')?.dailyBatch;
-    if(!readableRow(parent)||!['ISSUED','COMPLETED'].includes(parent.state)||parent.expires_at<=core.timestamp()||!batch?.ids?.includes(row.interaction_id)||(batch.focus??batch.ids[batch.index])!==row.interaction_id)continue;
-   }
+   const id=dailyBatchParent(row),parent=id?await companion.interactions.read(row.user_id,id):null;
+   if(!canResumeDirectAnswer(actor,row,parent,core.timestamp()))continue;
    await accepted(actor,row,row.correction_key);
    recovered=await companion.interactions.read(row.user_id,row.interaction_id);
   }
@@ -174,7 +171,19 @@ export async function createStage7Composition({core,stores,db,...options}){
   return resumeDirect(actor);
  }
  return {...companion,decisions:createStage7DecisionStore({core,stores}),weekly,resumePending,handle:async input=>{
-  if(input.callback||typeof input.text==='string'&&/^\/journal(?:@[A-Za-z0-9_]+)?\s*$/i.test(input.text.trim()))await resumePending(input);
+  if(input.callback){
+   const actor=await companion.interactions.authenticate({...input,allowPendingPurge:true});
+   if(await isClosedDailyCallback(core,actor,input.callback))return STAGE7_CLOSED_CALLBACK;
+   try{
+    await resumePending(input);
+    const result=await handle(input);
+    return !result?.stage7InteractionId&&await isClosedDailyCallback(core,actor,input.callback)?STAGE7_CLOSED_CALLBACK:result;
+   }catch(error){
+    if(await isClosedDailyCallback(core,actor,input.callback))return STAGE7_CLOSED_CALLBACK;
+    throw error;
+   }
+  }
+  if(typeof input.text==='string'&&/^\/journal(?:@[A-Za-z0-9_]+)?\s*$/i.test(input.text.trim()))await resumePending(input);
   return handle(input);
  },handleNote:async input=>{
   if(typeof input.text!=='string'||input.text.trim().startsWith('/'))return null;

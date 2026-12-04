@@ -6,6 +6,22 @@ import {journalAssociationProgress,renderJournalProgress,readJournalAssociationF
 const complete=row=>['COMPLETED','NOT_SURE','SKIPPED'].includes(row.state);
 export const dailyBatch=row=>JSON.parse(row?.diagnostics_json??'null')?.dailyBatch??null;
 export const dailyBatchParent=row=>JSON.parse(row?.diagnostics_json??'null')?.dailyBatchParent??null;
+// Webhook recovery and card expiry must agree about which staged answer
+// can still be applied to the current question.
+export function canResumeDirectAnswer(actor,row,root,at){
+ const live=value=>readableRow(value)&&value.user_id===actor.control.userId&&value.chat_id===actor.chat&&
+  value.lifecycle_generation===actor.state.lifecycle_generation&&value.auth_generation===actor.state.auth_generation&&
+  value.timezone===actor.state.timezone&&value.expires_at>at&&
+  JSON.parse(value.diagnostics_json??'null')?.profileRevision===actor.profileRevision;
+ if(!live(row)||row.state!=='CONFIRM'||!row.correction_key)return false;
+ const d=JSON.parse(row.diagnostics_json);
+ if(!d.directAnswer&&!d.directNote)return false;
+ if(!d.dailyBatchParent)return true;
+ if(!live(root)||root.interaction_id!==d.dailyBatchParent||root.message_id!==row.message_id||
+   !['ISSUED','COMPLETED'].includes(root.state))return false;
+ const batch=dailyBatch(root);
+ return Boolean(batch?.ids?.includes(row.interaction_id)&&(batch.focus??batch.ids[batch.index])===row.interaction_id);
+}
 const COPY={
  'zh-TW':{title:(date,yesterday,n)=>`📔 ${yesterday?`昨天（${date}）`:`${date} · `}${n} 個小問題`,done:n=>`🎉 今天 ${n} 題完成！`},
  en:{title:(date,yesterday,n)=>`📔 ${yesterday?`Yesterday (${date})`:date} · ${n} quick questions`,done:n=>`🎉 All ${n} questions done today!`},

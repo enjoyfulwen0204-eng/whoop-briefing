@@ -44,7 +44,7 @@ export function redact(value, depth = 0) {
 // secret filtering alone cannot make arbitrary subjects, names, prompts,
 // physiological dates or provider error text safe to retain.
 const OPAQUE_FIELDS=new Set(['update_id','event_id','run_id','job_id','message_id','request_id','attempt_id','owner_id']);
-const COUNT_FIELDS=new Set(['attempt','attempts','count','question_count','changed','unchanged','blocked','rows','duration_ms','elapsed_ms',
+const COUNT_FIELDS=new Set(['attempt','attempts','count','question_count','closed','deleted','changed','unchanged','blocked','rows','duration_ms','elapsed_ms',
   'generation','execution_seq','lifecycle_generation','auth_generation','input_generation','purge_generation','version','from','to',
   'status_code','http_status','retry_after_ms','bytes','tokens','input_tokens','output_tokens',
   'query_count','work_receipts','jobs_considered','items_attempted','items_processed','jobs_completed','jobs_failed','remaining_jobs','users','ok','failed','skipped',

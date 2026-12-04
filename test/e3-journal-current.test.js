@@ -22,9 +22,9 @@ test('three dated questions edit one delivered message; immediate save, skip, pr
 });
 
 for(const locale of ['zh-TW','en','vi'])test(`batch title, date and completion stay localized: ${locale}`,async t=>{
- let time=new Date('2026-09-19T00:00:00Z');const f=await batchFixture(t,{locale,now:()=>time});
+ let time=new Date('2026-09-19T13:30:00Z');const f=await batchFixture(t,{locale,now:()=>time});
  let card=f.first;assert.match(card.text,locale==='zh-TW'?/昨天（9\/18）3 個小問題/:locale==='vi'?/Hôm qua \(9\/18\).*3 câu hỏi nhỏ/:/Yesterday/);
- time=new Date('2026-09-20T00:00:00Z');card=await f.companion.card(f.actor,await f.readRoot());
+ time=new Date('2026-09-19T16:15:00Z');card=await f.companion.card(f.actor,await f.readRoot());
  assert.doesNotMatch(card.text,/昨天|Yesterday|Hôm qua/);assert.match(card.text,/9\/18/);
  for(let i=0;i<3;i++)card=await f.tap(card,JOURNAL_COPY[locale].skip);
  assert.match(card.text,locale==='zh-TW'?/今天 3 題完成/:locale==='vi'?/xong 3 câu hỏi/:/All 3 questions done/);
@@ -32,10 +32,10 @@ for(const locale of ['zh-TW','en','vi'])test(`batch title, date and completion s
 
 
 test('caffeine YES is committed before optional time detail and detail revises rather than duplicates',async t=>{
- const f=await batchFixture(t,{topics:['caffeine']});let card=await f.tap(f.first,'Yes');
+ const f=await batchFixture(t,{topics:['caffeine','alcohol','stress'],trackingTopics:['caffeine']});let card=await f.tap(f.first,'Yes');
  assert.equal((await activeFacts(f)).length,1);assert.equal((await activeFacts(f))[0].subtype,null);
  assert.match(card.text,/last caffeine intake/);assert.doesNotMatch(card.text,/Confirm/);
- const before=card;card=await f.tap(card,'Evening');assert.match(card.text,/All 1 questions done/);
+ const before=card;card=await f.tap(card,'Evening');assert.match(card.text,/2\/3/);
  const facts=await activeFacts(f);assert.equal(facts.length,1);assert.equal(facts[0].subtype,'last_intake_evening');assert.equal(facts[0].revision,2);
  assert.match((await f.tap(before,'Evening')).text,/expired/);assert.equal((await activeFacts(f))[0].revision,2);
 });

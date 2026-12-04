@@ -664,14 +664,18 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
       if(replyContext.userId && !captured)return false;
       try {await privacy.assert(captured);await privacy.checkLease(captured);} catch{return false;}
     }
+    // Each receipt link may use any mode in the schema. Enumerating all three
+    // lets the link primary key seek directly to this artifact in each mode.
     const privacySql=await privacy.available()?`AND content_state='PRESENT' AND source_linkage_state='COMPLETE'
       AND health_content_redacted_at IS NULL AND (owner_user_id IS NULL OR EXISTS
         (SELECT 1 FROM phase4_user_state ps JOIN users pu ON pu.id=ps.user_id WHERE ps.user_id=telegram_operations.owner_user_id
           AND ps.pending_purge_count=0 AND ps.purge_generation=telegram_operations.purge_generation AND pu.status='ACTIVE'
-          AND EXISTS (SELECT 1 FROM phase4_source_links sl WHERE sl.user_id=pu.id AND sl.artifact_type='telegram_operations'
+          AND EXISTS (SELECT 1 FROM phase4_source_links sl WHERE sl.user_id=pu.id
+            AND sl.artifact_execution_mode IN ('SHARED','SHADOW','LIVE') AND sl.artifact_type='telegram_operations'
             AND sl.artifact_id=telegram_operations.privacy_artifact_id AND sl.unlinked_at IS NULL
             AND sl.relationship='RECEIPT_FENCE:'||pu.lifecycle_generation||':'||COALESCE((SELECT auth_generation FROM user_whoop_tokens ut WHERE ut.user_id=pu.id),0)||':'||ps.purge_generation)
-          AND EXISTS (SELECT 1 FROM phase4_source_links ss WHERE ss.user_id=pu.id AND ss.artifact_type='telegram_operations'
+          AND EXISTS (SELECT 1 FROM phase4_source_links ss WHERE ss.user_id=pu.id
+            AND ss.artifact_execution_mode IN ('SHARED','SHADOW','LIVE') AND ss.artifact_type='telegram_operations'
             AND ss.artifact_id=telegram_operations.privacy_artifact_id AND ss.unlinked_at IS NULL AND ss.relationship='RECEIPT_SOURCE:'||ps.source_generation)))`:'';
     const rs = await client.execute({
       sql: `UPDATE telegram_operations

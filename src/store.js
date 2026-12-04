@@ -604,8 +604,15 @@ export function createHealthStore(client, { transaction } = {}) {
   }
 
   /** 資料涵蓋範圍摘要（給 data quality / health-status 用）。 */
-  async function coverage(userId) {
+  async function coverage(userId, { latestMainSleepOnly = false } = {}) {
     const uid = requireUserId(userId, 'coverage');
+    if (latestMainSleepOnly) {
+      const rs = await client.execute({
+        sql: 'SELECT MAX(health_date) AS last_date FROM whoop_sleeps WHERE user_id = ? AND nap = 0',
+        args: [uid],
+      });
+      return { last_date: rs.rows[0].last_date };
+    }
     // 每一個子查詢都必須帶 user_id。少一個就會變成「Bob 因為 Alice 有資料
     // 而顯示 READY」—— 這是 capability / data-quality 最容易出的隔離漏洞。
     const rs = await client.execute({

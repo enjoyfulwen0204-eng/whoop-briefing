@@ -99,3 +99,5 @@ test/stage7-scheduled-correction-recovery.test.js
 test/stage7-legacy-correction-recovery.test.js
 test/journal-correction-analytics.test.js
 test/journal-correction-stage5-serving.test.js
+test/coverage-projection.test.js
+test/telegram-receipt-read-cost.test.js

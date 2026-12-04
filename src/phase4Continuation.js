@@ -35,17 +35,31 @@ export async function discoverPhaseContinuation({query,db,keys,releaseSha,mode,c
     allowDrain=await allowDrain();assert();
     if(typeof allowDrain!=='boolean')fail('CONTINUATION_DEPENDENCIES_REQUIRED');
    }
-   const rows=(await db.raw.execute({sql:`SELECT e.*,${databaseNowMs} observed_at FROM phase4_executions e WHERE
-    e.release_sha=? AND e.execution_mode=? AND e.trigger_source='cloudflare' AND e.config_proof=?
-    AND (e.state NOT IN ('ESTABLISHED','WORK_COMMITTED') OR e.created_at>${databaseNowMs}-?)
-    AND ((?=1 AND e.phase='STAGE6_DRAIN' AND substr(e.execution_id,1,5)='p4c1_' AND (e.state='WORK_COMMITTED' OR (e.state='ESTABLISHED' AND
-      (EXISTS(SELECT 1 FROM phase4_execution_work_receipts r WHERE r.execution_id=e.execution_id) OR
-       (?=1 AND EXISTS(SELECT 1 FROM phase4_executions p WHERE p.execution_id=e.sync_execution_id AND p.state='FINALIZED_SUCCESS' AND p.created_at>${databaseNowMs}-?))))))
-     OR (?=1 AND e.phase='SYNC' AND substr(e.execution_id,1,5)='p4s1_' AND (e.state='WORK_COMMITTED' OR
-      (e.state='ESTABLISHED' AND e.created_at>${databaseNowMs}-?)))
-     OR (?=1 AND e.phase='SYNC' AND e.state='FINALIZED_SUCCESS' AND e.created_at>${databaseNowMs}-? AND e.execution_id NOT IN
-       (SELECT d.sync_execution_id FROM phase4_executions d WHERE d.phase='STAGE6_DRAIN' AND d.sync_execution_id IS NOT NULL AND d.state IN ('FINALIZED_SUCCESS','FINALIZED_FAILURE','ABORTED'))))
-    ORDER BY CASE WHEN e.phase='STAGE6_DRAIN' THEN 0 ELSE 1 END,e.execution_seq LIMIT 16`,args:[releaseSha,mode,query.configProof,EXECUTION_RECONCILIATION_MAX_AGE_MS,Number(scopeIncludesDrain(scope)&&(allowDrain||allowDrainRecovery)),Number(allowDrain),EXECUTION_WORK_MAX_AGE_MS,Number(scopeIncludesSync(scope)),EXECUTION_WORK_MAX_AGE_MS,Number(scopeIncludesDrain(scope)&&allowDrain),EXECUTION_WORK_MAX_AGE_MS]})).rows;
+   // Unfinished work has a v32 partial index. The separate finalized-parent
+   // branch runs only for an authorized DRAIN handoff. Both share a snapshot,
+   // the DRAIN-first order and the original limit before identity validation.
+   const drainScope=scopeIncludesDrain(scope);
+   const columns='e.canonical_request_json,e.identity_digest,e.phase,e.state,e.execution_seq';
+   const config="e.release_sha=? AND e.execution_mode=? AND e.trigger_source='cloudflare' AND e.config_proof=?";
+   const configArgs=[releaseSha,mode,query.configProof];
+   const rows=(await db.raw.execute({sql:`SELECT ${columns},CASE WHEN e.phase='STAGE6_DRAIN' THEN 0 ELSE 1 END AS phase_order
+     FROM phase4_executions e INDEXED BY idx_p4_execution_unfinalized
+     WHERE ${config} AND e.finalized_at IS NULL AND e.state IN ('ESTABLISHED','WORK_COMMITTED')
+       AND e.created_at>${databaseNowMs}-?
+       AND ((?=1 AND e.phase='STAGE6_DRAIN' AND substr(e.execution_id,1,5)='p4c1_'
+         AND (e.state='WORK_COMMITTED' OR EXISTS(SELECT 1 FROM phase4_execution_work_receipts r WHERE r.execution_id=e.execution_id)
+           OR (?=1 AND EXISTS(SELECT 1 FROM phase4_executions p WHERE p.execution_id=e.sync_execution_id
+             AND p.state='FINALIZED_SUCCESS' AND p.created_at>${databaseNowMs}-?))))
+         OR (?=1 AND e.phase='SYNC' AND substr(e.execution_id,1,5)='p4s1_'
+           AND (e.state='WORK_COMMITTED' OR e.created_at>${databaseNowMs}-?)))
+     UNION ALL
+     SELECT ${columns},1 AS phase_order FROM phase4_executions e
+     WHERE ?=1 AND ${config} AND e.phase='SYNC' AND e.state='FINALIZED_SUCCESS' AND e.created_at>${databaseNowMs}-?
+       AND e.execution_id NOT IN (SELECT d.sync_execution_id FROM phase4_executions d
+         WHERE d.phase='STAGE6_DRAIN' AND d.sync_execution_id IS NOT NULL AND d.state IN ('FINALIZED_SUCCESS','FINALIZED_FAILURE','ABORTED'))
+     ORDER BY phase_order,execution_seq LIMIT 16`,
+    args:[...configArgs,EXECUTION_RECONCILIATION_MAX_AGE_MS,Number(drainScope&&(allowDrain||allowDrainRecovery)),Number(allowDrain),EXECUTION_WORK_MAX_AGE_MS,
+      Number(scopeIncludesSync(scope)),EXECUTION_WORK_MAX_AGE_MS,Number(drainScope&&allowDrain),...configArgs,EXECUTION_WORK_MAX_AGE_MS]})).rows;
    if(!rows.length){assert();return {status:200,body:{ok:true,state:'NONE',requestBody:null}};}
    let row,request,body;
    for(const candidate of rows){

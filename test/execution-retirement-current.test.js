@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {recoveryFixture,fixtureKeys} from './round4Fixture.js';
 import {runningReleaseSha} from '../src/phase4Release.js';
-import {canonicalPhaseRequest,claimPhaseRequest,commitPhaseWork,reconcileExecution,
+import {canonicalPhaseRequest,claimPhaseRequest,commitPhaseWork,finalizePhaseWork,reconcileExecution,
  assertExecutionReconciliationAge,EXECUTION_RECONCILIATION_MAX_AGE_MS as DAY} from '../src/phase4ExecutionStore.js';
 import {discoverPhaseContinuation} from '../src/phase4Continuation.js';
 import {classifyExecutionRetirement,classifySubjectReceipt,EXECUTION_READ_PATHS} from '../src/executionRetirement.js';
@@ -40,7 +40,7 @@ for(const terminal of [false,true])test(`atomic subject receipt deletion preserv
  for(const key of receiptKeys)await db.raw.execute({sql:'INSERT INTO phase4_execution_work_receipts(execution_id,receipt_key,scope_key,request_digest,step_key,generation,committed_at,result_json) VALUES(?,?,?,?,?,?,?,NULL)',args:[request.requestId,key,claim.scopeKey,claim.identity,key,claim.generation,Date.now()]});
  if(terminal){
   await commitPhaseWork(db,request,claim,{outcome:'NO_NEW_DATA_SUCCESS'},authority);
-  const {finalizePhaseWork}=await import('../src/phase4ExecutionStore.js');await finalizePhaseWork(db,request,claim,fixtureKeys,authority);
+  await finalizePhaseWork(db,request,claim,fixtureKeys,authority);
  }else await age(db,request.requestId,DAY+1000);
  const successor=makeRequest();await claimPhaseRequest(db,successor,canonicalPhaseRequest(successor),{keys:fixtureKeys});
  const executions=(await db.raw.execute('SELECT * FROM phase4_executions')).rows;
@@ -80,6 +80,40 @@ test('young WORK_COMMITTED remains discoverable and may reconcile without granti
  assert.equal(found.body.state,'WORK_COMMITTED_UNFINALIZED');
  const resumed=await claimPhaseRequest(db,request,body,{keys:fixtureKeys});
  assert.equal(resumed.workCommitted,true);assert.equal(resumed.generation,claim.generation+1);
+});
+test('continuation discovery separates finalized handoffs from indexed unfinished work and keeps DRAIN priority',async t=>{
+ const {db}=await recoveryFixture(t);
+ const parent={...makeRequest(),executionMode:'SHADOW'},parentBody=canonicalPhaseRequest(parent);
+ const parentClaim=await claimPhaseRequest(db,parent,parentBody,{keys:fixtureKeys});
+ await commitPhaseWork(db,parent,parentClaim,{outcome:'NO_NEW_DATA_SUCCESS'},authority);
+ await finalizePhaseWork(db,parent,parentClaim,fixtureKeys,authority);
+ let discoveryStatement;
+ const execute=db.raw.execute.bind(db.raw);
+ db.raw.execute=statement=>{
+  if(statement?.sql?.includes('phase4_execution_work_receipts')&&statement.sql.includes('LIMIT 16'))discoveryStatement=statement;
+  return execute(statement);
+ };
+ t.after(()=>{db.raw.execute=execute;});
+ const discover=async(scope,allowDrain=true,allowDrainRecovery=false)=>{
+  const query={releaseSha:parent.releaseSha,executionMode:'SHADOW',triggerSource:'cloudflare',configProof:parent.configProof,scope};
+  const result=await discoverPhaseContinuation({db,keys:fixtureKeys,query,releaseSha:query.releaseSha,mode:'SHADOW',
+   configProof:query.configProof,scope,allowDrain,allowDrainRecovery});
+  return result.body;
+ };
+ assert.equal((await discover('sync')).state,'NONE');
+ const plan=await execute({sql:'EXPLAIN QUERY PLAN '+discoveryStatement.sql,args:discoveryStatement.args});
+ assert.ok(plan.rows.some(r=>r.detail.includes('SEARCH e USING INDEX idx_p4_execution_unfinalized')));
+ assert.equal((await discover('stage6-shadow',false,true)).state,'NONE');
+ assert.equal((await discover('stage6-shadow')).requestBody,parentBody);
+ const child={...makeRequest('STAGE6_DRAIN'),executionMode:'SHADOW',syncRequestId:parent.requestId};
+ const childBody=canonicalPhaseRequest(child);
+ const childClaim=await claimPhaseRequest(db,child,childBody,{keys:fixtureKeys});
+ assert.equal((await discover('sync-and-stage6-shadow')).requestBody,childBody);
+ assert.equal((await discover('stage6-shadow',false,true)).state,'NONE');
+ await commitPhaseWork(db,child,childClaim,{outcome:'NO_WORK'},authority);
+ assert.equal((await discover('stage6-shadow',false,true)).requestBody,childBody);
+ await finalizePhaseWork(db,child,childClaim,fixtureKeys,authority);
+ assert.equal((await discover('sync-and-stage6-shadow')).state,'NONE');
 });
 test('receipt-backed DRAIN remains available below 24h and is excluded above 24h',async t=>{
  const {db}=await recoveryFixture(t),parent={...makeRequest(),executionMode:'SHADOW'};

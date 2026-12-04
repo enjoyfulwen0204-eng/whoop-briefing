@@ -125,7 +125,7 @@ export async function runLightweightAnalysis({
 }) {
   const uid = requireUserId(userId, 'runLightweightAnalysis');
   requireLifecycle(expectedLifecycleGeneration, 'runLightweightAnalysis');
-  const coverage = await db.coverage(uid);
+  const coverage = await db.coverage(uid, { latestMainSleepOnly: true });
   const anchorDate = coverage?.last_date ?? null;
   if (!range) {
     return { days: 0, from: null, to: null, anchorDate, dailyStatus: 'NO_DATA' };
@@ -202,7 +202,7 @@ export async function runHeavyAnalytics({ db, userId, timezone, now = new Date()
   requireLifecycle(fence?.expectedLifecycleGeneration ?? expectedLifecycleGeneration, 'runHeavyAnalytics');
   if (!fence && expectedLifecycleGeneration !== LIFECYCLE_UNFENCED) throw new Error('analytics_ownership_required');
   const { predictionCycle = runPredictionCycle, healthspan = runHealthspanSnapshot } = deps;
-  const anchor = (await db.coverage(uid))?.last_date ?? null;
+  const anchor = (await db.coverage(uid, { latestMainSleepOnly: true }))?.last_date ?? null;
   if (!anchor) return { anchorDate: null, modules: {}, failed: [] };
 
   const detailed = await loadDailyMetricsDetailed({
@@ -317,7 +317,7 @@ export async function processAnalyticsForUser({
       // ---- F03：耐久的剩餘範圍 + 有界的一片 ----------------------------------
       // 同一代 → 沿用剩餘範圍；換代 → 上一代還沒做完的剩餘 ∪ 這一代的失效範圍。
       // 任何一天都不會掉：失效範圍在完成（CAS）之前不會被清。
-      const anchorDate = (await db.coverage(uid))?.last_date ?? null;
+      const anchorDate = (await db.coverage(uid, { latestMainSleepOnly: true }))?.last_date ?? null;
       const needed = lightRangeFor({ affectedFrom: claim.affectedFrom, affectedTo: claim.affectedTo, anchorDate });
       const carried = claim.rangeFrom && claim.rangeTo ? { from: claim.rangeFrom, to: claim.rangeTo } : null;
       const remaining = claim.rangeGeneration === generation && carried ? carried : unionRange(carried, needed);

@@ -115,7 +115,7 @@ export async function checkAndAct({
   // This preparation phase performs only protected data reads. Claims, lazy
   // question expiry, state writes, calculations and Telegram stay outside it.
   const prepareProbe=async overlap=>{
-    const coverage=await db.coverage(uid),date=coverage?.last_date??null;
+    const coverage=await db.coverage(uid, { latestMainSleepOnly: true }),date=coverage?.last_date??null;
     if(!date)return {coverage,state:null,probeRows:[]};
     const stateRead=()=>db.getProactiveState(uid),probeRead=()=>loadDailyMetrics({db,userId:uid,timezone,from:addDays(date,-FINGERPRINT_WINDOW_DAYS),to:date});
     const [state,probeRows]=overlap?await settledReadPreparation([stateRead,probeRead]):[await stateRead(),await probeRead()];

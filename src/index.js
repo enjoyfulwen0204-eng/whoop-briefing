@@ -607,7 +607,7 @@ async function runForUserOwned({
   let analysisInputs = null;
   try {
     const prepareAnalysis=async overlap=>{
-    const anchor = (await db.coverage(uid))?.last_date ?? null;
+    const anchor = (await db.coverage(uid, { latestMainSleepOnly: true }))?.last_date ?? null;
     if (anchor) {
       const rows=()=>loadDailyMetrics({
         db, userId: uid, timezone: tz, from: addDays(anchor, -PREDICTION_LOOKBACK_DAYS), to: anchor,

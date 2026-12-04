@@ -38,7 +38,7 @@ export async function notifyPrediction({db,user,telegram,locale,now=()=>new Date
  if(prior&&['DELIVERY_STARTED','DELIVERED','AMBIGUOUS'].includes(prior.deliveryState))return {status:'ALREADY_RESERVED'};
  const timing=await healthReminderTiming(db,user.id,user.timezone,now());if(timing.quiet||timing.paused)return {status:'QUIET_OR_PAUSED'};
  const identity=await reportIdentity(db,user);if(!identity)return {status:'NOT_READY'};
- const anchor=(await db.coverage(user.id))?.last_date;
+ const anchor=(await db.coverage(user.id, { latestMainSleepOnly: true }))?.last_date;
  if(anchor!==day)return {status:'SOURCE_STALE'};
  // Only read-only preparation runs under this sub-budget. An aborted late
  // continuation cannot persist a prediction or send; delivery uses the parent.

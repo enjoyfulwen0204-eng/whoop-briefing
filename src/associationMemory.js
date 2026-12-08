@@ -18,10 +18,13 @@ export function registeredMemory(row,evidence=memoryEvidence(row)){
  return row.insight_type==='journal_association'&&evidence?.version===MEMORY_VERSION&&TOPICS.includes(evidence.topic)
   &&ASSOCIATION_METRICS.includes(evidence.metric)&&row.subject===`${MEMORY_VERSION}:${evidence.topic}:${evidence.metric}`;
 }
-export async function latestMemory(db,id){
+async function memoryTips(db,id,accepts){
  const rows=await db.getRecentInsights(id);if(rows.length>500)throw Error('INSIGHT_HISTORY_BOUNDS');
- const seen=new Set();return rows.filter(row=>{if(!registeredMemory(row)||seen.has(row.subject))return false;seen.add(row.subject);return true;});
+ const seen=new Set();return rows.filter(row=>{if(!accepts(row)||seen.has(row.subject))return false;seen.add(row.subject);return true;});
 }
+// Previously published B2 views still participate in presentation and its
+// send-time snapshot checks. A write requires the exact registered recipe.
+export function latestMemory(db,id){return memoryTips(db,id,memoryEvidence);}
 // The invalidated tip is the durable recomputation request. A committed successor
 // consumes it atomically. A budget cutoff or failed read leaves it for the next night.
 async function staleMemory(db,id,subject=null){
@@ -76,7 +79,7 @@ export async function updateAssociationMemory({db,user,reader,view,now=new Date(
      await db.createInsight(user.id,{...payload,version:pending.version+1,supersedesId:pending.id,
       firstDetectedAt:pending.first_detected_at,status:statusFromEvidence(payload),confidence:dataQualityOf(payload.sampleCount)},{now});
     }else{
-     const current=(await latestMemory(db,user.id)).find(row=>row.subject===subject);
+     const current=(await memoryTips(db,user.id,registeredMemory)).find(row=>row.subject===subject);
      if(current&&(memoryEvidence(current)?.evaluatedDay===day||current.status==='RETIRED'))return;
      const unchanged=current&&nextStatusFor(current.status,{sampleCount:payload.sampleCount,effectSize:payload.effectSize,previousEffectSize:current.effect_size})===current.status;
      evidence.statusChangedAt=unchanged?memoryEvidence(current)?.statusChangedAt??null:now.toISOString();

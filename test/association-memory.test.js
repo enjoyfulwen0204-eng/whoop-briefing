@@ -47,3 +47,19 @@ test('memory notifications respect quiet/pause and revalidate the selected versi
  assert.equal((await notifyMemory({...args,db:guardedDb})).status,'ALREADY_RESERVED_OR_LIMITED');assert.equal(sends,0);
  assert.equal((await notifyMemory({...args,now:new Date('2026-09-21T06:00:00Z')})).status,'NO_NEW_INSIGHT');assert.equal(sends,0);
 });
+
+test('previously published B2 views stay readable while nightly writes follow only the registered recipe',async t=>{
+ const f=await stage7Fixture(t,{now:()=>at});
+ const job={db:f.db,user:f.user,reader,view:view(),now:at};
+ await updateAssociationMemory(job);
+ const original=(await latestMemory(f.db,'a'))[0];
+ const historicalId=await f.db.createInsight('a',{subject:original.subject,insightType:'historical_association',
+  statement:'synthetic published insight',status:'SUPPORTED',evidence:{version:'b2-memory-v1',view:JSON.parse(original.evidence_json).view}},{now:at});
+ const historical=await f.db.getInsight('a',historicalId);
+ assert.deepEqual(await latestMemory(f.db,'a'),[historical]);
+ await updateAssociationMemory({...job,view:view(20),now:new Date('2026-09-20T06:00:00Z')});
+ const next=(await latestMemory(f.db,'a'))[0];
+ assert.equal(next.supersedes_id,original.id);
+ assert.equal(next.status,'SUPPORTED');
+ assert.deepEqual(await f.db.getInsight('a',historicalId),historical);
+});

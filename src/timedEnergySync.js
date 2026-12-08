@@ -44,6 +44,10 @@ export function withEnergyMemberSync({request, keys, runUser}) {
     // An optional status read must never prevent this member's actual SYNC.
     const before = await read().catch(() => null);
     const result = await runUser(options);
+    // runBriefing treats an unfinished due reconciliation or a failed due
+    // check as this member's failure, even if WHOOP's basic sync succeeded.
+    if ((result.reconciliation?.due && result.reconciliation.complete !== true)
+        || result.errors?.some(error => error.stage === 'fast_reconciliation_due')) return result;
     if (!before || result.deferred || (result.skipped && result.skipped !== 'nothing_due')
         || result.sync?.complete !== true || !['COMPLETE_SUCCESS','NO_NEW_DATA_SUCCESS'].includes(result.sync.outcome)) return result;
     const execution = currentDurableExecution();

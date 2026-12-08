@@ -34,9 +34,9 @@ async function fixture(t){
   }
   const configProof=configurationProof(f.keys,publicBetaConfiguration(environment),environment,releaseSha);
   const sent=[];
-  const run=async(request,{beforeSettlement,outcome='REQUIRED_RESOURCE_FAILED'}={})=>runExecutionPhase({
+  const run=async(request,{beforeSettlement,outcome='REQUIRED_RESOURCE_FAILED',memberResult}={})=>runExecutionPhase({
     request,db:f.db,keys:f.keys,environment,env:{dryRun:true},now:now(),deps:{
-      runUser:async({user})=>({sync:user.id==='c'?{complete:false,outcome}:
+      runUser:async({user})=>memberResult?memberResult(user.id):({sync:user.id==='c'?{complete:false,outcome}:
         {complete:true,outcome:'NO_NEW_DATA_SUCCESS'}}),
       runBriefing:async({deps})=>{
         for(const id of ids)await deps.runUser({db:f.db,user:await f.db.getUser(id),now:now()});
@@ -146,4 +146,17 @@ test('a settled member can receive energy when another times out and the release
   assert.notEqual(result.status,200);
   assert.deepEqual(await f.extras({...request,requestId:root}),{a:'DELIVERED',b:'DELIVERED',c:'MEMBER_SYNC_NOT_READY'});
   assert.deepEqual(f.sent,['a','b']);
+});
+
+test('fast reconciliation gates the member whose check failed or whose due work is incomplete',async t=>{
+  const f=await fixture(t),root='energy_'+(+tick)+'_'+crypto.randomUUID();
+  const request={requestId:root+'_sync',phase:'SYNC',executionMode:'OFF',releaseSha,configProof:f.configProof,triggerSource:'cloudflare'};
+  const states={
+    a:{reconciliation:{due:false,complete:true},errors:[]},
+    b:{reconciliation:{due:true,complete:false},errors:[]},
+    c:{reconciliation:{due:null,status:'due_check_failed'},errors:[{stage:'fast_reconciliation_due'}]},
+  };
+  await f.run(request,{outcome:'PARTIAL',memberResult:id=>({...states[id],sync:{complete:true,outcome:'NO_NEW_DATA_SUCCESS'}})});
+  assert.deepEqual(await f.extras({...request,requestId:root}),{a:'DELIVERED',b:'MEMBER_SYNC_NOT_READY',c:'MEMBER_SYNC_NOT_READY'});
+  assert.deepEqual(f.sent,['a']);
 });

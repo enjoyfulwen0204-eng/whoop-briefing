@@ -87,7 +87,7 @@ test('pre-manifest B2 result is re-evaluated only for the affected local-day coh
  assert.equal(current.supersedes_id,first.id);
  assert.equal(current.status,'EMERGING');assert.equal(JSON.parse(current.evidence_json).inputFactRefs.length,10);
 });
-test('unsupported serving SHADOW dependence rolls back without advancing a tenant generation; expired history and other results remain unchanged',async t=>{
+test('a SHADOW row with a fact link and no published producer leaves the correction, historical rows and unrelated jobs independent',async t=>{
  const f=await stage7Fixture(t,{now:()=>at});
  const row=async(id)=>(await f.db.raw.execute({sql:"SELECT input_generation FROM phase4_computation_state WHERE user_id=? AND execution_mode='SHADOW'",args:[id]})).rows[0];
  const a=await row('a'),b=await row('b');
@@ -112,9 +112,8 @@ test('unsupported serving SHADOW dependence rolls back without advancing a tenan
  const retained=await history(),named=await links();
  const collectJobs=async()=>(await f.db.raw.execute("SELECT * FROM phase4_jobs ORDER BY user_id,execution_mode,job_kind")).rows;
  const oldJobs=await collectJobs();
- const oldState=await f.core.userState('a');
- await assert.rejects(invalidate(f),{code:'JOURNAL_SHADOW_REBUILD_UNAVAILABLE'});
- assert.deepEqual(await f.core.userState('a'),oldState);
+ assert.deepEqual(await invalidate(f),{legacyInvalidated:0,shadowInvalidated:0});
+ assert.equal((await f.core.userState('a')).pending_purge_count,0);
  assert.deepEqual(await row('a'),a);assert.deepEqual(await row('b'),b);
  assert.deepEqual(await history(),retained);
  assert.deepEqual(await links(),named);

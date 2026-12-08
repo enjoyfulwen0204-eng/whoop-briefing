@@ -1,3 +1,4 @@
+import {hasServingJournalStage5Dependency} from './journalCorrectionStage5.js';
 import {addDays} from './time.js';
 import {associationExposure,ASSOCIATION_WINDOW_DAYS} from './journalAssociationProgress.js';
 import {fail} from './phase4Core.js';
@@ -97,46 +98,10 @@ export async function invalidateJournalCorrection(core,{userId,logicalFactId,pri
       args:[at,userId,row.id]});
     affected++;
   }
-  // A retained evidence run (or its historical links) alone is not a serving
-  // result. Follow just the current SHADOW insight revision and episode evidence.
-  // A correction-aware refresh needs the old logical rows as immutable history.
-  const consumers=(await client.execute({sql:`WITH scope(uid,fact,at) AS (VALUES (?,?,?)),
-    computation AS (SELECT c.* FROM phase4_computation_state c,scope s
-      WHERE c.user_id=s.uid AND c.execution_mode='SHADOW'),
-    direct AS (SELECT l.artifact_type,l.artifact_id,l.relationship FROM phase4_source_links l,scope s
-      WHERE l.user_id=s.uid AND l.artifact_execution_mode='SHADOW' AND l.source_execution_mode='SHARED'
-        AND l.artifact_type IN ('observation_episodes','health_insights','insight_revisions','evidence_items','evidence_runs')
-        AND l.source_type IN ('JOURNAL_FACT','journal_events') AND l.source_id=s.fact AND l.unlinked_at IS NULL),
-    changed_items AS (SELECT i.evidence_item_id FROM evidence_items i
-      JOIN evidence_runs r ON r.user_id=i.user_id AND r.execution_mode=i.execution_mode AND r.run_id=i.run_id
-      JOIN computation c ON c.user_id=r.user_id AND c.execution_mode=r.execution_mode AND c.input_generation=r.input_generation
-      WHERE i.content_state='PRESENT' AND i.invalidated_at IS NULL AND r.state='COMPLETED'
-        AND r.content_state='PRESENT' AND r.invalidated_at IS NULL AND
-        (EXISTS(SELECT 1 FROM direct WHERE artifact_type='evidence_runs' AND artifact_id=r.privacy_artifact_id)
-         OR EXISTS(SELECT 1 FROM direct WHERE artifact_type='evidence_items' AND artifact_id=i.privacy_artifact_id))),
-    current_insights AS (SELECT h.id FROM health_insights h
-      JOIN computation c ON c.user_id=h.user_id AND c.execution_mode=h.execution_mode AND c.input_generation=h.input_generation
-      JOIN insight_revisions v ON v.user_id=h.user_id AND v.execution_mode=h.execution_mode AND v.insight_id=h.id AND v.revision=h.current_revision
-      WHERE h.legacy_classification='PHASE4' AND h.status IN ('EMERGING','SUPPORTED') AND h.expires_at>(SELECT at FROM scope)
-        AND h.content_state='PRESENT' AND h.invalidated_at IS NULL AND
-        (EXISTS(SELECT 1 FROM direct WHERE artifact_type='health_insights' AND artifact_id=h.privacy_artifact_id AND relationship='INPUT_GENERATION:'||c.input_generation)
-         OR EXISTS(SELECT 1 FROM direct WHERE artifact_type='insight_revisions' AND artifact_id=v.privacy_artifact_id)
-         OR EXISTS(SELECT 1 FROM json_each(v.supporting_evidence_ids_json) WHERE value IN (SELECT evidence_item_id FROM changed_items))
-         OR EXISTS(SELECT 1 FROM json_each(v.contradicting_evidence_ids_json) WHERE value IN (SELECT evidence_item_id FROM changed_items)))),
-    current_episodes AS (SELECT e.episode_id FROM observation_episodes e
-      JOIN computation c ON c.user_id=e.user_id AND c.execution_mode=e.execution_mode AND c.input_generation=e.input_generation
-      WHERE e.state IN ('OPEN','UPDATING','ESCALATED','EXPLAINED','STABILIZING') AND e.expires_at>(SELECT at FROM scope)
-        AND e.content_state='PRESENT' AND e.invalidated_at IS NULL AND
-        (EXISTS(SELECT 1 FROM direct WHERE artifact_type='observation_episodes' AND artifact_id=e.privacy_artifact_id AND relationship='INPUT_GENERATION:'||c.input_generation)
-         OR e.latest_evidence_item_id IN (SELECT evidence_item_id FROM changed_items)
-         OR e.explanation_evidence_item_id IN (SELECT evidence_item_id FROM changed_items)))
-    SELECT CASE WHEN EXISTS(SELECT 1 FROM direct) THEN (SELECT count(*) FROM current_insights)+(SELECT count(*) FROM current_episodes) ELSE 0 END affected`,
-    args:[userId,priorArtifactId,at]})).rows[0].affected;
-  // The signed Stage 6 writer can only produce a whole tenant generation,
-  // and the current public night route has drainAuthorized=false. Without an
-  // authorized per-result writer, T1 must leave this correction pending. A
-  // committed update must never hide an unrelated result of the same person.
-  if(consumers)fail('JOURNAL_SHADOW_REBUILD_UNAVAILABLE');
+  // The profile admits the typed SHADOW reader but has no per-result Stage 6 writer.
+  // Keep a directly dependent, published result fenced for a certified rebuild.
+  if(await hasServingJournalStage5Dependency(core,{userId,priorArtifactId,at,generation}))
+    fail('JOURNAL_SHADOW_REBUILD_UNAVAILABLE');
   // A previously lagging mode must keep its own outstanding source fence.
   // SHADOW uses a single generation and the existing signed producer/queue.
   // Do not edit results in place or create a job for a historical-only match.

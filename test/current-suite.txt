@@ -95,3 +95,4 @@ test/stage7-scoped-correction-recovery.test.js
 test/stage7-scheduled-correction-recovery.test.js
 test/stage7-legacy-correction-recovery.test.js
 test/journal-correction-analytics.test.js
+test/journal-correction-stage5-serving.test.js

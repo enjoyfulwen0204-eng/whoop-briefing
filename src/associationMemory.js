@@ -1,7 +1,8 @@
 import {recordInsight,reviseInsight,nextStatusFor,statusFromEvidence} from './healthMemory.js';
 import {localDate} from './time.js';
 import {dataQualityOf} from './analytics/correlation.js';
-import {associationFactRefs,renderAssociations} from './onDemandAssociations.js';
+import {TOPICS} from './stage7Registry.js';
+import {ASSOCIATION_METRICS,associationFactRefs,associationPairMask,renderAssociations} from './onDemandAssociations.js';
 import {currentExecutionBudget} from './executionBudget.js';
 
 export const MEMORY_VERSION='b2-memory-v1';
@@ -13,20 +14,24 @@ const copy={
  vi:{EMERGING:'Sơ bộ',SUPPORTED:'Được hỗ trợ',WEAKENED:'Yếu đi',RETIRED:'Đã bác bỏ',title:'🧠 Cập nhật nhận định',since:'Ghi nhận từ',weeks:'tuần',retired:'Ngày bác bỏ',caution:'Quan sát cá nhân không chứng minh nhân quả; cần tiếp tục ghi chép.'},
 };
 export function memoryEvidence(row){try{const e=JSON.parse(row.evidence_json);return e?.version===MEMORY_VERSION?e:null;}catch{return null;}}
+export function registeredMemory(row,evidence=memoryEvidence(row)){
+ return row.insight_type==='journal_association'&&evidence?.version===MEMORY_VERSION&&TOPICS.includes(evidence.topic)
+  &&ASSOCIATION_METRICS.includes(evidence.metric)&&row.subject===`${MEMORY_VERSION}:${evidence.topic}:${evidence.metric}`;
+}
 export async function latestMemory(db,id){
  const rows=await db.getRecentInsights(id);if(rows.length>500)throw Error('INSIGHT_HISTORY_BOUNDS');
- const seen=new Set();return rows.filter(row=>{if(!memoryEvidence(row)||seen.has(row.subject))return false;seen.add(row.subject);return true;});
+ const seen=new Set();return rows.filter(row=>{if(!registeredMemory(row)||seen.has(row.subject))return false;seen.add(row.subject);return true;});
 }
 // The invalidated tip is the durable recomputation request. A committed successor
 // consumes it atomically. A budget cutoff or failed read leaves it for the next night.
 async function staleMemory(db,id,subject=null){
- const rows=(await db.raw.execute({sql:`SELECT id,version,subject,status,first_detected_at FROM health_insights h
+ const rows=(await db.raw.execute({sql:`SELECT id,version,subject,status,first_detected_at,insight_type,evidence_json FROM health_insights h
   WHERE user_id=? AND insight_type='journal_association' AND substr(subject,1,?)=?
   AND invalidated_at IS NOT NULL AND legacy_classification IS NOT 'PHASE4' AND content_state IS NOT 'REDACTED'
-  AND NOT EXISTS(SELECT 1 FROM health_insights newer WHERE newer.user_id=h.user_id AND newer.subject=h.subject AND newer.id>h.id)
-  ${subject?'AND subject=?':''} LIMIT 501`,args:[id,MEMORY_VERSION.length+1,MEMORY_VERSION+':',...(subject?[subject]:[])]})).rows;
+  AND h.id NOT IN (SELECT supersedes_id FROM health_insights WHERE user_id=? AND supersedes_id IS NOT NULL AND legacy_classification IS NOT 'PHASE4' AND content_state IS NOT 'REDACTED')
+  ${subject?'AND subject=?':''} LIMIT 501`,args:[id,MEMORY_VERSION.length+1,MEMORY_VERSION+':',id,...(subject?[subject]:[])]})).rows;
  if(rows.length>500)throw Error('INSIGHT_HISTORY_BOUNDS');
- return rows;
+ return rows.filter(row=>registeredMemory(row));
 }
 export async function hasPendingAssociationMemory(db,id){
  return (await staleMemory(db,id)).some(row=>row.status!=='RETIRED');
@@ -43,6 +48,7 @@ function evaluateMemory(view,topic,metricName){
   pearson:measured?metric.effectSize:null,difference:measured?metric.difference:null,view:{today:view.today,topics:[persistedTopic]}};
  const refs=view[associationFactRefs]?.get(topic.topic);
  if(refs)evidence.inputFactRefs=[...refs].sort();
+ if(view[associationPairMask])evidence.pairedJournalDayMask=view[associationPairMask];
  return {insightType:'journal_association',subject:`${MEMORY_VERSION}:${topic.topic}:${metricName}`,
   statement:renderAssociations(evidence.view,'en'),evidence,sampleCount:evidence.n,
   effectSize:measured?(shown.length?metric.effectSize:0):null};

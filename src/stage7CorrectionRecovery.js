@@ -4,7 +4,7 @@ import {readableRow} from './phase4Core.js';
 const MAX_FAILURES = 3;
 const failureSteps = new Set(['JOURNAL_INTENT_FAILED','JOURNAL_ASSERTION_FAILED','JOURNAL_OLD_ANSWER_FAILED',
   'JOURNAL_ANSWER_COPY_FAILED','JOURNAL_REPLACEMENT_COMMIT_FAILED','JOURNAL_INVALIDATION_FAILED',
-  'JOURNAL_RECEIPT_FAILED','JOURNAL_VERIFY_FAILED']);
+  'JOURNAL_RECEIPT_FAILED','JOURNAL_VERIFY_FAILED','JOURNAL_LEGACY_REBUILD_UNAVAILABLE','JOURNAL_SHADOW_REBUILD_UNAVAILABLE']);
 // The shortest natural scheduler interval is ten minutes. A takeover may
 // recover a crashed process only on a later slot, after its claim expires.
 const LEASE_MS = 240_000;

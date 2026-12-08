@@ -18,9 +18,9 @@ export function createAnalysisStore(client) {
     const names=new Set((await client.execute('PRAGMA table_info(health_insights)')).rows.map(row=>row.name));
     return (names.has('legacy_classification')?" AND legacy_classification IS NOT 'PHASE4'":'')
       +(names.has('invalidated_at')&&!historical?' AND invalidated_at IS NULL':'')
-      +(names.has('invalidated_at')&&activeList?` AND NOT EXISTS (SELECT 1 FROM health_insights held
-        WHERE held.user_id=health_insights.user_id AND held.subject=health_insights.subject AND held.id>health_insights.id
-        AND held.legacy_classification IS NOT 'PHASE4' AND held.invalidated_at IS NOT NULL)`:'')
+      +(activeList?` AND id NOT IN (SELECT supersedes_id FROM health_insights WHERE user_id=? AND supersedes_id IS NOT NULL
+        ${names.has('legacy_classification')?"AND legacy_classification IS NOT 'PHASE4'":''}
+        ${names.has('content_state')?"AND content_state IS NOT 'REDACTED'":''})`:'')
       +(names.has('content_state')?" AND content_state IS NOT 'REDACTED'":'');
   }
   // -------------------------------------------------------------------------
@@ -414,13 +414,13 @@ export function createAnalysisStore(client) {
         sql: `SELECT * FROM health_insights
                WHERE user_id = ?${await legacyInsightScope({activeList:true})} AND status NOT IN ('RETIRED') AND subject = ?
                ORDER BY id DESC`,
-        args: [uid, subject],
+        args: [uid,uid,subject],
       })
       : await client.execute(
         {
           sql: `SELECT * FROM health_insights WHERE user_id = ?${await legacyInsightScope({activeList:true})} AND status NOT IN ('RETIRED')
                  ORDER BY id DESC`,
-          args: [uid],
+          args: [uid,uid],
         },
       );
     return rowsOf(rs);
@@ -428,8 +428,7 @@ export function createAnalysisStore(client) {
 
   async function getRecentInsights(userId) {
     const uid=requireUserId(userId,'getRecentInsights');
-    return rowsOf(await client.execute({sql:`SELECT * FROM health_insights WHERE user_id=?${await legacyInsightScope()}
-      AND NOT EXISTS (SELECT 1 FROM health_insights newer WHERE newer.user_id=? AND newer.subject=health_insights.subject AND newer.id>health_insights.id)
+    return rowsOf(await client.execute({sql:`SELECT * FROM health_insights WHERE user_id=?${await legacyInsightScope({activeList:true})}
       ORDER BY id DESC LIMIT 501`,args:[uid,uid]}));
   }
 

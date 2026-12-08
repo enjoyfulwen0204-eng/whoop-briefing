@@ -8,11 +8,12 @@ export const ASSOCIATION_MIN_DAYS_PER_GROUP=5;
 
 /** One explicit, unambiguous exposure per day. Corrections must already have
  * resolved to current facts; duplicates never add observations. */
+export const associationExposure=state=>state==='EXPOSED'||state==='CONFIRMED_UNEXPOSED';
 export function journalExposureDays(facts,{topic,fromDate,toDate}){
  const byDate=new Map();
  for(const fact of facts){
   if(fact.category!==topic||fact.fact_status!=='ACTIVE'||fact.content_state!=='PRESENT'
-   ||!['EXPOSED','CONFIRMED_UNEXPOSED'].includes(fact.exposure_state)
+   ||!associationExposure(fact.exposure_state)
    ||fact.health_date<fromDate||fact.health_date>toDate)continue;
   if(!byDate.has(fact.health_date))byDate.set(fact.health_date,new Set());
   byDate.get(fact.health_date).add(fact.exposure_state);

@@ -305,6 +305,8 @@ export function createPhase4PrivacyStore(core,queue) {
       }
       return finishRedaction(control,purgeId,at);
     });} catch(error) {
+      if(failedStep==='JOURNAL_INVALIDATION_FAILED'&&
+        ['JOURNAL_LEGACY_REBUILD_UNAVAILABLE','JOURNAL_SHADOW_REBUILD_UNAVAILABLE'].includes(error?.code))failedStep=error.code;
       await transaction(async()=>{
         await core.assertPrivacyControl(control);
         await client.execute({sql:`UPDATE health_plaintext_purges SET attempt=attempt+1,last_error_code=?,updated_at=?

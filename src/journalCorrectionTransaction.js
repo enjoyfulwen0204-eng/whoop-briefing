@@ -141,7 +141,7 @@ export async function applyJournalCorrection(core,control,purge,intent,{redactor
   if(changed.rowsAffected!==1)fail('PHASE4_PRIVACY_STATE_MISSING');
   const state=await core.userState(uid);
   await invalidateJournalCorrection(core,{userId:uid,logicalFactId:id,priorArtifactId:prior.privacy_artifact_id,priorRevision:prior.revision,
-    healthDate:prior.health_date,priorCategory:prior.category,generation:state.source_generation,purgeGeneration:purge.purge_generation,at});
+    healthDate:prior.health_date,priorCategory:prior.category,priorExposure:prior.exposure_state,generation:state.source_generation,purgeGeneration:purge.purge_generation,at});
   await client.execute({sql:`INSERT INTO health_purge_targets(user_id,purge_id,artifact_execution_mode,artifact_type,artifact_id,state,completed_at)
     VALUES(?,?,'SHARED',?,?,'REDACTED',?)`,args:[...args,revisionWitness,witness(core,purge),at]});
 }

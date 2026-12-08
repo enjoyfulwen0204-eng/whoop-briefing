@@ -12,11 +12,15 @@ const nowIso = (d = new Date()) => d.toISOString();
 const rowsOf = (rs) => rs.rows.map((r) => ({ ...r }));
 
 export function createAnalysisStore(client) {
-  async function legacyInsightScope() {
+  async function legacyInsightScope({historical=false,activeList=false}={}) {
     // Production may still be at v20. Inspect the installed shape on each
     // operation so a store created before migration also observes new fences.
     const names=new Set((await client.execute('PRAGMA table_info(health_insights)')).rows.map(row=>row.name));
     return (names.has('legacy_classification')?" AND legacy_classification IS NOT 'PHASE4'":'')
+      +(names.has('invalidated_at')&&!historical?' AND invalidated_at IS NULL':'')
+      +(names.has('invalidated_at')&&activeList?` AND NOT EXISTS (SELECT 1 FROM health_insights held
+        WHERE held.user_id=health_insights.user_id AND held.subject=health_insights.subject AND held.id>health_insights.id
+        AND held.legacy_classification IS NOT 'PHASE4' AND held.invalidated_at IS NOT NULL)`:'')
       +(names.has('content_state')?" AND content_state IS NOT 'REDACTED'":'');
   }
   // -------------------------------------------------------------------------
@@ -392,27 +396,29 @@ export function createAnalysisStore(client) {
     return Number(rs.rowsAffected ?? 0) > 0;
   }
 
-  async function getInsight(userId, id) {
+  async function readInsight(userId, id, historical) {
     const uid = requireUserId(userId, 'getInsight');
     const rs = await client.execute({
-      sql: `SELECT * FROM health_insights WHERE user_id = ? AND id = ?${await legacyInsightScope()}`,
+      sql: `SELECT * FROM health_insights WHERE user_id = ? AND id = ?${await legacyInsightScope({historical})}`,
       args: [uid, id],
     });
     return rs.rows[0] ? { ...rs.rows[0] } : null;
   }
+
+  const getInsight=(userId,id)=>readInsight(userId,id,false);
 
   async function getActiveInsights(userId, { subject = null } = {}) {
     const uid = requireUserId(userId, 'getActiveInsights');
     const rs = subject
       ? await client.execute({
         sql: `SELECT * FROM health_insights
-               WHERE user_id = ?${await legacyInsightScope()} AND status NOT IN ('RETIRED') AND subject = ?
+               WHERE user_id = ?${await legacyInsightScope({activeList:true})} AND status NOT IN ('RETIRED') AND subject = ?
                ORDER BY id DESC`,
         args: [uid, subject],
       })
       : await client.execute(
         {
-          sql: `SELECT * FROM health_insights WHERE user_id = ?${await legacyInsightScope()} AND status NOT IN ('RETIRED')
+          sql: `SELECT * FROM health_insights WHERE user_id = ?${await legacyInsightScope({activeList:true})} AND status NOT IN ('RETIRED')
                  ORDER BY id DESC`,
           args: [uid],
         },
@@ -431,10 +437,10 @@ export function createAnalysisStore(client) {
   async function getInsightHistory(userId, id) {
     const uid = requireUserId(userId, 'getInsightHistory');
     const chain = [];
-    let cur = await getInsight(uid, id);
+    let cur = await readInsight(uid,id,true);
     while (cur) {
       chain.push(cur);
-      cur = cur.supersedes_id ? await getInsight(uid, Number(cur.supersedes_id)) : null;
+      cur = cur.supersedes_id ? await readInsight(uid,Number(cur.supersedes_id),true) : null;
     }
     return chain;
   }

@@ -10,7 +10,7 @@ import {configurationProof} from './phase4ExecutionStore.js';
 import {runningReleaseSha} from './phase4Release.js';
 import {stage7Configuration,createStage7Runtime} from './stage7Runtime.js';
 import {localDate} from './time.js';
-import {updateAssociationMemory} from './associationMemory.js';
+import {updateAssociationMemory,hasPendingAssociationMemory} from './associationMemory.js';
 import {runErasureMaintenance} from './erasureMaintenance.js';
 
 export const ANALYTICS_PATH='/internal/briefing/analytics';
@@ -53,7 +53,7 @@ export async function processNightAnalytics({db,keys,userIds,reader,budget,now=(
     const key='night-analysis:'+keys.lookup(['night-analysis-v1',id,user.lifecycleGeneration,night,step]);
     const marker=JSON.stringify({date:night,version:'night-analysis-v1'});
     try{
-     if(await db.getState(key)===marker)status='ALREADY_COMPLETED';
+     if(await db.getState(key)===marker&&(step!=='MEMORY'||!db.raw||!await hasPendingAssociationMemory(db,id)))status='ALREADY_COMPLETED';
      else if(step==='MEMORY'){
       const view=await reader.inspect(id);
       if(!view)status='DEFERRED_BUDGET';

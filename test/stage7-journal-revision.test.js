@@ -20,7 +20,8 @@ test('YES saves immediately, optional detail revises one canonical fact; edit NO
  assert.equal(facts[2].answer_polarity,'NO');assert.equal(facts[2].logical_fact_id,fact.logical_fact_id);
  assert.equal((await db.raw.execute("SELECT pending_purge_count n FROM phase4_user_state WHERE user_id='a'")).rows[0].n,0);
  card=await f.tap(card,'Edit');card=await f.tap(card,'Retract');assert.match(card.text,/retracted/);
- assert.equal((await db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);assert.equal((await db.raw.execute('SELECT count(*) n FROM journal_event_tombstones')).rows[0].n,1);
+ assert.equal((await db.raw.execute("SELECT count(*) n FROM journal_events WHERE fact_status='SUPERSEDED' AND content_state='REDACTED' AND answer_polarity IS NULL AND note IS NULL")).rows[0].n,3);
+ assert.equal((await db.raw.execute("SELECT count(*) n FROM journal_events WHERE fact_status='ACTIVE' OR content_state='PRESENT'")).rows[0].n,0);assert.equal((await db.raw.execute('SELECT count(*) n FROM journal_event_tombstones')).rows[0].n,1);
  const interactions=(await db.raw.execute({sql:"SELECT * FROM quick_action_interactions WHERE logical_fact_id=?",args:[fact.logical_fact_id]})).rows;
  for(const row of interactions){assert.equal(row.note,null);assert.equal(row.selected_choice,null);assert.equal((await db.raw.execute({sql:'SELECT count(*) n FROM journal_callback_tokens WHERE user_id=? AND interaction_id=?',args:['a',row.interaction_id]})).rows[0].n,0);}
  assert.equal((await db.raw.execute("SELECT count(*) n FROM journal_events WHERE user_id='b'")).rows[0].n,0);

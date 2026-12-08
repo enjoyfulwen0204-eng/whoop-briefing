@@ -20,7 +20,7 @@ test('batch fact retraction survives an interruption after T0 and resumes the ne
  const restarted=await f.restart(),c=await createStage7Development({...restarted,db:f.db});
  await c.resumePending({user:f.user,chatId:'123'});
  assert.equal((await f.db.raw.execute("SELECT pending_purge_count n FROM phase4_user_state WHERE user_id='a'")).rows[0].n,0);
- assert.equal((await activeFacts(f)).length,0);assert.equal((await f.db.raw.execute('SELECT count(*) n FROM journal_events')).rows[0].n,0);
+ assert.equal((await activeFacts(f)).length,0);assert.equal((await f.db.raw.execute("SELECT count(*) n FROM journal_events WHERE fact_status='SUPERSEDED' AND content_state='REDACTED' AND registered_choice IS NULL")).rows[0].n,1);
  assert.equal((await f.db.raw.execute({sql:'SELECT count(*) n FROM journal_event_tombstones WHERE logical_fact_id=?',args:[fact.logical_fact_id]})).rows[0].n,1);
  const actor=await c.interactions.authenticate({user:f.user,chatId:'123'}),root=await c.interactions.read('a',f.root.interaction_id);
  card=await c.card(actor,root);assert.match(card.text,/2\/3/);assert.equal(card.editMessageId,f.first.editMessageId);

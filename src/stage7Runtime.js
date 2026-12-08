@@ -114,7 +114,10 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
  async function stage7Inbound(input){
   if(!await eligible(input.user)||(await db.getOnboarding(input.user.id))?.state!=='READY')return null;
   if(!input.callback&&associations.question(input.text))return null;
-  const request={...input,requestKey:String(input.updateId)},reply=await coach.handle({...request,deferQuery:true})??await companion.handle(request)??await companion.handleNote(input);
+  // Journal checks admitted commands with its scoped actor. The coach's
+  // ordinary read fence cannot run first on the shared callback namespace.
+  const request={...input,requestKey:String(input.updateId)};
+  const reply=await companion.handle(request)??await coach.handle({...request,deferQuery:true})??await companion.handleNote(input);
   return reply?{handled:true,reply:reply===STAGE7_CLOSED_CALLBACK?null:reply}:null;
  }
  async function projectReply({user,chatId,reply}){
@@ -173,10 +176,22 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   }
   return result;
  }
+ async function recoverCorrection({user,chatId,scheduledAt,expectedPurgeId}){
+  if(!await eligible(user)||!stage7Configuration(environment).automatic)return {status:'NOT_OWNED'};
+  return companion.recoverCorrection({user,chatId,scheduledAt,expectedPurgeId});
+ }
  async function tick({user,chatId}){
   if(!await eligible(user))return {status:'NOT_AUTHORIZED'};
   if(!stage7Configuration(environment).automatic)return {status:'AUTOMATIC_DISABLED'};
-  const day=localDate(now(),user.timezone),actor=await companion.interactions.authenticate({user,chatId});
+  const day=localDate(now(),user.timezone);
+  let actor;
+  try{actor=await companion.interactions.authenticate({user,chatId});}
+  catch(error){
+   if(error?.code!=='PHASE4_PURGE_FENCED')throw error;
+   const {status}=await recoverCorrection({user,chatId});
+   if(status!=='RECOVERED'&&status!=='NO_PENDING')throw error;
+   actor=await companion.interactions.authenticate({user,chatId});
+  }
   if(!await captureStage7Enrollment({core,db,actor}))return {status:'ENROLLMENT_NOT_READY'};
   if(!env.dryRun){
    const {closed,deleted,failed}=await measureMemoryStage('journal_expiry',
@@ -212,5 +227,5 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   });
   return {insight:insightResult.status,health:health.reason,low:low?.status,daily:dailyResult.status,coach:coachResult.status,weekly:weeklyResult.status};
  }
- return Object.freeze({stage7Inbound,stage7Reply,decorate,sendReply,tick:input=>withAssociationTick(()=>tick(input)),associations,config,companion,coach,invitations,dispatcher});
+ return Object.freeze({stage7Inbound,stage7Reply,decorate,sendReply,recoverCorrection,tick:input=>withAssociationTick(()=>tick(input)),associations,config,companion,coach,invitations,dispatcher});
 }

@@ -168,6 +168,19 @@ async function runExecutionPhaseImpl({request,body=JSON.stringify(request),now,e
     }catch(error){if(error?.code!=='BETA_PILOT_DENIED')throw error;pilotDenied=true;}
    }
    if(!claim.workCommitted)await db.withRuntimeFence(fence,()=>budget.run(()=>recordPhaseEvent(db,{phase:request.phase,releaseSha,source:request.triggerSource,event:'start',outcome:'PENDING',identity:claim.identity,executionSeq:claim.executionSeq})));
+   if(request.phase==='SYNC'&&request.triggerSource==='cloudflare'&&!isSyncContinuationRequest(request)&&!claim.workCommitted&&environment.STAGE7_AUTOMATIC==='on'){
+     const {recoverScheduledJournalCorrections}=await import('./scheduledJournalRecovery.js');
+     // Leave time for the other members even when a journal transaction stalls.
+     const recoveryBudget=createExecutionBudget({budgetMs:12_000,signal:budget.signal,localAuthority});
+     try{
+       await db.withRuntimeFence(async client=>{await fence(client);recoveryBudget.assert();},()=>recoveryBudget.run(()=>recoverScheduledJournalCorrections({
+         db,keys,env,environment,admission,now:presentationClock,scheduledAt:now,
+       })));
+     }catch{
+       await fence();
+       console.warn(JSON.stringify({event:'journal_correction_recovery_unavailable'}));
+     }finally{recoveryBudget.close();}
+   }
    const reserve=deps.syncYieldReserveMs??SYNC_YIELD_RESERVE_MS;
    if(!Number.isSafeInteger(reserve)||reserve<1||reserve>SYNC_YIELD_RESERVE_MS)throw Error('SYNC_YIELD_RESERVE_INVALID');
    const executionContext={claim,keys,presentationClock,pending:new Set(),indeterminate:false,processAuthority,syncContinuation:isSyncContinuationRequest(request)&&scopeIncludesSync(scope),syncYieldReserveMs:reserve,

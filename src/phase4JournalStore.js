@@ -160,7 +160,7 @@ export function createPhase4JournalStore(core,privacy,queue) {
       if(!prior||prior.revision!==value.expectedRevision||!readableRow(draft)||draft.state!=='CONFIRM'||draft.logical_fact_id!==value.logicalId||draft.fact_revision!==value.expectedRevision)fail('JOURNAL_REPLACEMENT_INVALID');
       // Before confirm this is a copy of prior content. After the validated
       // replacement has been staged atomically, it is a new USER assertion.
-      await client.execute({sql:"DELETE FROM phase4_source_links WHERE user_id=? AND artifact_type='quick_action_interactions' AND artifact_execution_mode='SHADOW' AND artifact_id=? AND source_type='JOURNAL_FACT' AND source_execution_mode='SHARED' AND source_id=?",args:[control.userId,draft.privacy_artifact_id,prior.privacy_artifact_id]});
+      await client.execute({sql:"UPDATE phase4_source_links SET unlinked_at=COALESCE(unlinked_at,?) WHERE user_id=? AND artifact_type='quick_action_interactions' AND artifact_execution_mode='SHADOW' AND artifact_id=? AND source_type='JOURNAL_FACT' AND source_execution_mode='SHARED' AND source_id=?",args:[timestamp(),control.userId,draft.privacy_artifact_id,prior.privacy_artifact_id]});
     },
     async commit(control,purge,value,staged) {
       const prior=await latest(control.userId,value.logicalId);
@@ -203,10 +203,23 @@ export function createPhase4JournalStore(core,privacy,queue) {
   }
   async function remove(control,{logicalFactId,idempotencyKey,sourceUpdateId=null,inboundAuthority=null}) {
     const prior=await priorCommand(control,{logicalFactId,idempotencyKey,kind:'DELETION',sourceUpdateId});
-    if(prior){await privacy.redact(control,prior.purge_id,{inboundAuthority});return {purgeId:prior.purge_id};}
-    if(await tombstone(control.userId,logicalFactId))return {purgeId:null,deleted:true,replayed:true};
+    if(prior){
+      // A legacy deletion without an inbound receipt can be re-attested only by
+      // replaying the original authenticated command, never by guessing its ID.
+      if(prior.state==='ADMITTED'&&prior.source_update_id===null&&!prior.replacement_receipt_id)
+        await privacy.admit(control,{targetType:'JOURNAL_FACT',targetId:logicalFactId,idempotencyKey});
+      await privacy.redact(control,prior.purge_id,{inboundAuthority});return {purgeId:prior.purge_id};
+    }
+    if(await tombstone(control.userId,logicalFactId)&&!await latest(control.userId,logicalFactId))return {purgeId:null,deleted:true,replayed:true};
     const purge=await privacy.admit(control,{targetType:'JOURNAL_FACT',targetId:logicalFactId,idempotencyKey,sourceUpdateId,inboundAuthority});
     await privacy.redact(control,purge.purge_id,{inboundAuthority});return {purgeId:purge.purge_id};
+  }
+  async function retractAnswer(control,{logicalFactId,idempotencyKey}) {
+    if(typeof idempotencyKey!=='string'||!/^stage7-undo:[a-f0-9]{64}$/u.test(idempotencyKey))fail('JOURNAL_RETRACTION_INTENT_UNVERIFIED');
+    const prior=await priorCommand(control,{logicalFactId,idempotencyKey,kind:'DELETION'});
+    const purge=prior??await privacy.admit(control,{targetType:'JOURNAL_FACT',targetId:logicalFactId,idempotencyKey});
+    await privacy.redact(control,purge.purge_id,{requireJournalCorrection:true});
+    return {purgeId:purge.purge_id};
   }
   async function realign(control,{logicalFactId,expectedRevision,idempotencyKey}) {
     const prior=await priorCommand(control,{logicalFactId,idempotencyKey,kind:'CORRECTION'});
@@ -300,5 +313,5 @@ export function createPhase4JournalStore(core,privacy,queue) {
     const purge=await privacy.admit(control,{targetType:'JOURNAL_FACT',targetId:logicalFactId,operationKind:'CORRECTION',idempotencyKey,replacement:prepared});
     await privacy.redact(control,purge.purge_id);return {purgeId:purge.purge_id};
   }
-  return {create,createTrusted,correctTrusted,read,list,classify,correct,remove,realign,resumeCorrection,prepareAnswer,forAnswer};
+  return {create,createTrusted,correctTrusted,read,list,classify,correct,remove,retractAnswer,realign,resumeCorrection,prepareAnswer,forAnswer};
 }

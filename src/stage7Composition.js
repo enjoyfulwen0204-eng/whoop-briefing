@@ -1,3 +1,5 @@
+import {isJournalCallback} from './stage7Cards.js';
+import {createStage7CorrectionRecovery} from './stage7CorrectionRecovery.js';
 import {createStage7DecisionStore} from './stage7DecisionStore.js';
 import {createStage7InteractionPrivacy} from './stage7InteractionPrivacy.js';
 import {createStage7WeeklyReview} from './stage7WeeklyReview.js';
@@ -27,7 +29,6 @@ export async function createStage7Composition({core,stores,db,...options}){
    result=await stores.journal.correctTrusted(actor.control,{...request,logicalFactId:row.logical_fact_id,
     // Fact revision and interaction revision are independent CAS authorities.
     idempotencyKey:`stage7-correct:${receipt}`,expectedRevision:row.fact_revision,interactionRevision:row.revision});
-   if(result.purgeId)await stores.privacy.complete(actor.control,result.purgeId);
   }else{
    // The create + result binding + privacy links are one atomic unit.
    return core.transaction(async()=>{
@@ -38,8 +39,9 @@ export async function createStage7Composition({core,stores,db,...options}){
    });
   }
   await core.transaction(async()=>{
+   if(result.purgeId)await stores.privacy.complete(actor.control,result.purgeId);
    const fact=(await core.client.execute({sql:"SELECT revision FROM journal_events WHERE user_id=? AND logical_fact_id=? AND fact_status='ACTIVE'",args:[row.user_id,row.logical_fact_id]})).rows[0];
-   if(!fact)fail('STAGE7_CORRECTION_NOT_COMMITTED');await completeFact(actor,row,row.logical_fact_id,fact.revision);
+   if(fact?.revision!==row.fact_revision+1)fail('STAGE7_CORRECTION_NOT_COMMITTED');await completeFact(actor,row,row.logical_fact_id,fact.revision);
   });
  };
  async function completeFact(actor,row,id,revision){
@@ -65,21 +67,24 @@ export async function createStage7Composition({core,stores,db,...options}){
   });
   const diagnostics=JSON.parse(staged.diagnostics_json??'null'),intent=diagnostics?.missingCorrection;
   if(!intent)return staged;
-  const result=await stores.journal.remove(actor.control,{logicalFactId:intent.logicalFactId,idempotencyKey:`stage7-undo:${staged.correction_key}`});
-  if(result.purgeId)await stores.privacy.complete(actor.control,result.purgeId);
+  const result=await stores.journal.retractAnswer(actor.control,{logicalFactId:intent.logicalFactId,idempotencyKey:`stage7-undo:${staged.correction_key}`});
   return core.transaction(async()=>{
-   const current=await companion.interactions.read(actor.control.userId,staged.interaction_id),d=JSON.parse(current?.diagnostics_json??'null');
-   if(!d?.missingCorrection)return current;
-   // This row never held old answer/detail/note content or issued buttons.
-   // Only independently submitted missingness survives canonical deletion.
-   delete d.missingCorrection;d.profileRevision=actor.profileRevision;
-   const next=await companion.interactions.update(actor,current,{state:intent.choice,selected_choice:intent.choice,timezone:(await core.assertControl(actor.control)).timezone,diagnostics_json:JSON.stringify(d)});
-   if(d.dailyBatchParent&&d.dailyBatchPreviousId){
-    await companion.replaceBatchAnswer(actor,{...next,interaction_id:d.dailyBatchPreviousId},next);
-    await companion.settleAnswer(actor,next);
-   }
-   return next;
+   if(result.purgeId)await stores.privacy.complete(actor.control,result.purgeId);
+   return settleMissing(actor,staged,intent);
   });
+ }
+ async function settleMissing(actor,staged,intent){
+  const current=await companion.interactions.read(actor.control.userId,staged.interaction_id),d=JSON.parse(current?.diagnostics_json??'null');
+  if(!d?.missingCorrection)return current;
+  // This row never held old answer/detail/note content or issued buttons.
+  // Only independently submitted missingness survives canonical deletion.
+  delete d.missingCorrection;d.profileRevision=actor.profileRevision;
+  const next=await companion.interactions.update(actor,current,{state:intent.choice,selected_choice:intent.choice,timezone:(await core.assertControl(actor.control)).timezone,diagnostics_json:JSON.stringify(d)});
+  if(d.dailyBatchParent&&d.dailyBatchPreviousId){
+   await companion.replaceBatchAnswer(actor,{...next,interaction_id:d.dailyBatchPreviousId},next);
+   await companion.settleAnswer(actor,next);
+  }
+  return next;
  }
  async function correctToMissing(actor,row,receipt,choice){
   const staged=await core.transaction(async()=>{
@@ -111,7 +116,7 @@ export async function createStage7Composition({core,stores,db,...options}){
   await core.transaction(async()=>{const current=await companion.interactions.read(row.user_id,row.interaction_id);
    if(current.correction_key&&current.correction_key!==receipt&&current.state==='CONFIRM')fail('STAGE7_CORRECTION_COMMAND_CONFLICT');
    await core.client.execute({sql:'UPDATE quick_action_interactions SET correction_key=? WHERE user_id=? AND interaction_id=?',args:[receipt,row.user_id,row.interaction_id]});});
-  if(row.logical_fact_id){const result=await stores.journal.remove(actor.control,{logicalFactId:row.logical_fact_id,idempotencyKey:`stage7-undo:${receipt}`});if(result.purgeId)await stores.privacy.complete(actor.control,result.purgeId);}
+  if(row.logical_fact_id){const result=await stores.journal.retractAnswer(actor.control,{logicalFactId:row.logical_fact_id,idempotencyKey:`stage7-undo:${receipt}`});if(result.purgeId)await stores.privacy.complete(actor.control,result.purgeId);}
   else{
    const originalId=JSON.parse(row.diagnostics_json??'null')?.retractInteractionId;
    const original=originalId?await companion.interactions.read(actor.control.userId,originalId):row;
@@ -120,6 +125,7 @@ export async function createStage7Composition({core,stores,db,...options}){
   }
  };
  companion=createStage7Companion({core,stores,db,...options,onAccept:accepted,onUndo:undo,onWeekly:actor=>weekly.prepare(actor)});
+ const recoverCorrection=createStage7CorrectionRecovery({core,stores,companion,completeFact,settleMissing,interactionPrivacy});
  const weekly=createStage7WeeklyReview({core,stores,db,companion,associations:options.associations});
  const handle=companion.handle,handleNote=companion.handleNote;
  async function resumeDirect(actor){
@@ -136,42 +142,33 @@ export async function createStage7Composition({core,stores,db,...options}){
  }
  async function resumePending({user,chatId,callback=null}){
   const actor=await core.transaction(()=>companion.interactions.authenticate({user,chatId,callback,allowPendingPurge:true}));
+  if(actor.state.pending_purge_count){
+   const result=await recoverCorrection(actor);
+   if(!['RECOVERED','NO_PENDING'].includes(result.status))fail('PHASE4_PURGE_FENCED');
+  }
   const missing=(await core.client.execute({sql:"SELECT * FROM quick_action_interactions WHERE user_id=? AND content_state='PRESENT' AND json_extract(diagnostics_json,'$.missingCorrection') IS NOT NULL ORDER BY created_at LIMIT 21",args:[user.id]})).rows;
   if(missing.length>20)fail('STAGE7_RECOVERY_BOUNDS');
-  const retired=[];
   for(const row of missing){
-   if(row.lifecycle_generation===actor.state.lifecycle_generation&&row.auth_generation===actor.state.auth_generation)continue;
-   const intent=JSON.parse(row.diagnostics_json).missingCorrection,key=core.keys.lookup(['purge-command-v1',user.id,`stage7-undo:${row.correction_key}`]);
-   const purge=(await core.client.execute({sql:'SELECT * FROM health_plaintext_purges WHERE user_id=? AND deletion_or_correction_idempotency_key=?',args:[user.id,key]})).rows[0];
-   if(!purge)continue; // Never admit a new mutation from obsolete authority.
-   if(purge.operation_kind!=='DELETION'||purge.target_source_type!=='JOURNAL_FACT'||purge.target_source_id!==intent.logicalFactId)fail('STAGE7_REGISTRY_AUTHORITY_INVALID');
-   retired.push({row,purge});
-  }
-  // Current self privacy authority may settle an already-admitted cleanup.
-  // It cannot finalize the obsolete answer or restore any scrubbed content.
-  for(const {purge} of retired.sort((a,b)=>a.purge.purge_generation-b.purge.purge_generation)){
-   await stores.privacy.redact(actor.control,purge.purge_id);await stores.privacy.complete(actor.control,purge.purge_id);
-  }
-  for(const row of missing){if(row.lifecycle_generation===actor.state.lifecycle_generation&&row.auth_generation===actor.state.auth_generation)await finishMissing(actor,row);}
-  if((await core.assertControl(actor.control)).pending_purge_count===0){for(const {row} of retired)await interactionPrivacy.retract(actor.control,row);return resumeDirect(actor);}
-  const rows=(await core.client.execute({sql:'SELECT * FROM quick_action_interactions WHERE user_id=? AND correction_key IS NOT NULL ORDER BY created_at DESC LIMIT 20',args:[user.id]})).rows;
-  for(const row of rows){
-   if(row.lifecycle_generation!==actor.state.lifecycle_generation||row.auth_generation!==actor.state.auth_generation)continue;
-   for(const kind of ['correct','undo']){
-    const key=core.keys.lookup(['purge-command-v1',user.id,`stage7-${kind}:${row.correction_key}`]);
-    const purge=(await core.client.execute({sql:"SELECT purge_id,state FROM health_plaintext_purges WHERE user_id=? AND deletion_or_correction_idempotency_key=? AND state<>'COMPLETE'",args:[user.id,key]})).rows[0];
-    if(!purge)continue;
-    await stores.privacy.redact(actor.control,purge.purge_id);await stores.privacy.complete(actor.control,purge.purge_id);
-    if(kind==='correct')await core.transaction(async()=>{
-     const fact=(await core.client.execute({sql:"SELECT revision FROM journal_events WHERE user_id=? AND logical_fact_id=? AND fact_status='ACTIVE'",args:[user.id,row.logical_fact_id]})).rows[0];
-     if(fact)await completeFact(actor,row,row.logical_fact_id,fact.revision);
-    });
+   if(row.lifecycle_generation===actor.state.lifecycle_generation&&row.auth_generation===actor.state.auth_generation){
+    await finishMissing(actor,row);
+    continue;
    }
+   // Older builds could release the fence before closing their staging row.
+   // Only tidy an already-completed matching command; never admit a stale choice.
+   const intent=JSON.parse(row.diagnostics_json).missingCorrection;
+   const key=core.keys.lookup(['purge-command-v1',user.id,`stage7-undo:${row.correction_key}`]);
+   const completed=(await core.client.execute({sql:`SELECT 1 FROM health_plaintext_purges WHERE user_id=?
+     AND deletion_or_correction_idempotency_key=? AND state='COMPLETE' AND operation_kind='DELETION'
+     AND target_source_type='JOURNAL_FACT' AND target_source_id=? AND source_update_id IS NULL`,args:[user.id,key,intent.logicalFactId]})).rows.length;
+   if(completed)await interactionPrivacy.retract(actor.control,row);
   }
   return resumeDirect(actor);
  }
- return {...companion,decisions:createStage7DecisionStore({core,stores}),weekly,resumePending,handle:async input=>{
-  if(input.callback){
+ return {...companion,decisions:createStage7DecisionStore({core,stores}),weekly,resumePending,recoverCorrection:async({user,chatId,scheduledAt,expectedPurgeId})=>{
+  const actor=await companion.interactions.authenticate({user,chatId,allowPendingPurge:true,initializeProfile:false,onlyPendingPurge:true});
+  return actor?recoverCorrection(actor,scheduledAt,expectedPurgeId):{status:'NO_PENDING'};
+ },handle:async input=>{
+  if(input.callback&&isJournalCallback(input.callback.data)){
    const actor=await companion.interactions.authenticate({...input,allowPendingPurge:true});
    if(await isClosedDailyCallback(core,actor,input.callback))return STAGE7_CLOSED_CALLBACK;
    try{

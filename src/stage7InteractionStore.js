@@ -13,13 +13,14 @@ export function createStage7InteractionStore({core,db,answerWindowMs=DAILY_ANSWE
  if(![33,34,35].includes(core.schemaVersion)||!Number.isSafeInteger(answerWindowMs)||answerWindowMs<3600000||answerWindowMs>7*86400000)fail('STAGE7_V33_CONFIG_REQUIRED');
  const {client,keys,timestamp,transaction}=core;
  const hash=token=>keys.lookup(['stage7-callback',token]);
- async function authenticate({user,chatId,callback=null,allowPendingPurge=false,initializeProfile=true}){
+ async function authenticate({user,chatId,callback=null,allowPendingPurge=false,initializeProfile=true,onlyPendingPurge=false}){
   const chat=String(chatId);
   if(!/^\d+$/.test(chat))fail('STAGE7_PRIVATE_ACTOR_REQUIRED');
   if(callback&&(typeof callback.id!=='string'||callback.id.length<1||callback.id.length>128||String(callback.from?.id)!==chat||callback.from?.is_bot||callback.message?.chat?.type!=='private'||String(callback.message.chat.id)!==chat))fail('STAGE7_PRIVATE_ACTOR_REQUIRED');
   const result=await db.resolveUserByChatId(chat),current=result?.user??result;
   if(!current||current.id!==user?.id||current.lifecycleGeneration!==user.lifecycleGeneration)fail('STAGE7_ACTOR_FENCED');
   const control=await core.captureControl(current.id),state=await core.assertControl(control);
+  if(onlyPendingPurge&&state.pending_purge_count===0)return null;
   if(state.pending_purge_count!==0&&!allowPendingPurge)fail('PHASE4_PURGE_FENCED');
   return {control,state,user:current,chat,profileRevision:initializeProfile?await db.getProfileRevision(current.id):await profileRevision(client,current.id,{initialize:false})};
  }

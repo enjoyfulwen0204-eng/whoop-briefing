@@ -1,3 +1,4 @@
+import {applyJournalCorrection,isScopedJournalCommit,journalCorrectionIntent,journalIntentReceipt,verifyJournalCorrection} from './journalCorrectionTransaction.js';
 import { stage5PrivacyIndex } from './phase4Stage5Privacy.js';
 import { fail } from './phase4Core.js';
 import { assertPhase4Schema } from './phase4Migrations.js';
@@ -120,6 +121,10 @@ export function createPhase4PrivacyStore(core,queue) {
       if(prior) {
         if(prior.target_source_type!==targetType || prior.target_source_id!==targetId || prior.operation_kind!==operationKind
           || prior.source_update_id!==sourceUpdateId)fail('PHASE4_PURGE_REPLAY_CONFLICT');
+        if(prior.state==='ADMITTED'&&prior.target_source_type==='JOURNAL_FACT'&&prior.operation_kind==='DELETION'&&prior.source_update_id===null
+          &&!prior.replacement_receipt_id&&!idempotencyKey.startsWith('stage7-undo:'))
+          await client.execute({sql:'UPDATE health_plaintext_purges SET replacement_receipt_id=? WHERE user_id=? AND purge_id=?',
+            args:[journalIntentReceipt(core,prior,'EXPLICIT_DELETE'),control.userId,prior.purge_id]});
         return {...prior};
       }
       if((await client.execute({sql:`SELECT 1 FROM health_plaintext_purges WHERE user_id=? AND target_source_type=? AND target_source_id=? AND state='ADMITTED'`,
@@ -145,6 +150,12 @@ export function createPhase4PrivacyStore(core,queue) {
         deletion_or_correction_idempotency_key,target_source_type,target_source_id,requested_source_generation,state,
         admitted_at,updated_at,operation_kind,source_update_id) VALUES (?,?,?,?,?,?,?,'ADMITTED',?,?,?,?)`,
         args:[control.userId,id,generation,key,targetType,targetId,state.source_generation,at,at,operationKind,sourceUpdateId]});
+      if(targetType==='JOURNAL_FACT'&&operationKind==='DELETION'&&sourceUpdateId===null){
+        const purge=await ledger(control,id),isRetraction=idempotencyKey.startsWith('stage7-undo:');
+        if(isRetraction&&await journalCorrectionIntent(core,purge)!=='RETRACT')fail('JOURNAL_RETRACTION_INTENT_UNVERIFIED');
+        const receipt=journalIntentReceipt(core,purge,isRetraction?'ANSWER_RETRACTION':'EXPLICIT_DELETE');
+        await client.execute({sql:'UPDATE health_plaintext_purges SET replacement_receipt_id=? WHERE user_id=? AND purge_id=?',args:[receipt,control.userId,id]});
+      }
       if(prepared)await prepared.stage(id,generation);
       if(sourceUpdateId!==null)await inbound.validate(control,inboundAuthority,sourceUpdateId);
       await core.assertPrivacyControl(control);return {...await ledger(control,id)};
@@ -196,11 +207,15 @@ export function createPhase4PrivacyStore(core,queue) {
     for(const [type,id] of node.aliases||[])await client.execute({sql:`DELETE FROM phase4_source_links
       WHERE user_id=? AND source_execution_mode=? AND source_type=? AND source_id=?`,args:[userId,node.mode,type,id]});
   }
-  async function redact(control,purgeId,{inboundAuthority=null}={}) {
+  async function redact(control,purgeId,{inboundAuthority=null,requireJournalCorrection=false}={}) {
     // Expiry destruction must commit independently of the failed T1 attempt.
     // It never releases the privacy fence or discards the admitted command.
     const expired=await transaction(async()=>{
       const purge=await ledger(control,purgeId);
+      if(requireJournalCorrection){
+        const scoped=purge.state==='ADMITTED'?await journalCorrectionIntent(core,purge):await isScopedJournalCommit(core,purge);
+        if(!scoped)fail('JOURNAL_RETRACTION_INTENT_UNVERIFIED');
+      }
       if(purge.state!=='ADMITTED'||purge.operation_kind!=='CORRECTION')return false;
       const stage=(await client.execute({sql:'SELECT * FROM health_purge_replacements WHERE user_id=? AND purge_id=?',args:[control.userId,purgeId]})).rows[0];
       if(!stage||stage.expires_at>timestamp())return false;
@@ -210,14 +225,36 @@ export function createPhase4PrivacyStore(core,queue) {
       return true;
     });
     if(expired)fail('PHASE4_REPLACEMENT_EXPIRED');
+    let failedStep='REDACTION_FAILED';
     try {return await transaction(async()=>{
-      const purge=await ledger(control,purgeId);if(purge.state!=='ADMITTED')return {...purge};
+      const purge=await ledger(control,purgeId);
+      if(purge.state!=='ADMITTED'){
+        if(requireJournalCorrection&&!await isScopedJournalCommit(core,purge))fail('JOURNAL_PRIOR_SCOPE_UNVERIFIED');
+        return {...purge};
+      }
       if(purge.source_update_id!==null) {
         if(!inbound)fail('PHASE4_INBOUND_CONTROL_AUTHORITY_REQUIRED');
         await inbound.validate(control,inboundAuthority,purge.source_update_id,{purge});
       }
       if((await client.execute({sql:`SELECT 1 FROM health_plaintext_purges WHERE user_id=? AND state='ADMITTED' AND purge_generation<?`,
         args:[control.userId,purge.purge_generation]})).rows.length)fail('PHASE4_PRIOR_PURGE_PENDING');
+      if(purge.target_source_type==='JOURNAL_FACT')failedStep='JOURNAL_INTENT_FAILED';
+      const correction=await journalCorrectionIntent(core,purge);
+      if(requireJournalCorrection&&!correction)fail('JOURNAL_RETRACTION_INTENT_UNVERIFIED');
+      if(correction){
+        const staged=(await client.execute({sql:'SELECT * FROM health_purge_replacements WHERE user_id=? AND purge_id=?',args:[control.userId,purgeId]})).rows[0];
+        await applyJournalCorrection(core,control,purge,correction,{redactor,staged,handler:handlers.get('JOURNAL_FACT'),
+          step:code=>{failedStep=code;}});
+        failedStep='JOURNAL_RECEIPT_FAILED';
+        await discardStaging(control.userId,purgeId);
+        if(purge.source_update_id!==null){
+          await inbound.commitReceipt(control,inboundAuthority,purge);
+          await inbound.validate(control,inboundAuthority,purge.source_update_id,{purge});
+        }
+        failedStep='JOURNAL_VERIFY_FAILED';
+        return finishRedaction(control,purgeId,timestamp());
+      }
+      failedStep='REDACTION_FAILED';
       await redactor.classifyLegacyForPurge(control.userId,purge.purge_generation);
       const at=timestamp(),nodes=await discover(control.userId,purge);
       const deletedSourceKey=purge.target_source_type==='JOURNAL_FACT'?(await client.execute({sql:
@@ -266,17 +303,21 @@ export function createPhase4PrivacyStore(core,queue) {
         await inbound.commitReceipt(control,inboundAuthority,purge);
         await inbound.validate(control,inboundAuthority,purge.source_update_id,{purge});
       }
-      await client.execute({sql:`UPDATE health_plaintext_purges SET state='DB_REDACTED',db_redacted_at=?,updated_at=?,attempt=attempt+1,last_error_code=NULL
-        WHERE user_id=? AND purge_id=? AND state='ADMITTED'`,args:[at,at,control.userId,purgeId]});
-      await verify(control,purgeId);return {...await ledger(control,purgeId)};
+      return finishRedaction(control,purgeId,at);
     });} catch(error) {
       await transaction(async()=>{
         await core.assertPrivacyControl(control);
-        await client.execute({sql:`UPDATE health_plaintext_purges SET attempt=attempt+1,last_error_code='REDACTION_FAILED',updated_at=?
-          WHERE user_id=? AND purge_id=? AND state='ADMITTED'`,args:[timestamp(),control.userId,purgeId]});
+        await client.execute({sql:`UPDATE health_plaintext_purges SET attempt=attempt+1,last_error_code=?,updated_at=?
+          WHERE user_id=? AND purge_id=? AND state='ADMITTED'`,args:[failedStep,timestamp(),control.userId,purgeId]});
       });
       throw error;
     }
+  }
+  async function finishRedaction(control,purgeId,at){
+    const changed=await client.execute({sql:`UPDATE health_plaintext_purges SET state='DB_REDACTED',db_redacted_at=?,updated_at=?,attempt=attempt+1,last_error_code=NULL
+      WHERE user_id=? AND purge_id=? AND state='ADMITTED'`,args:[at,at,control.userId,purgeId]});
+    if(changed.rowsAffected!==1)fail('PHASE4_PURGE_COUNTER_INVARIANT');
+    await verify(control,purgeId);return {...await ledger(control,purgeId)};
   }
   async function discardStaging(userId,purgeId) {
     await client.execute({sql:`DELETE FROM phase4_source_links WHERE user_id=? AND artifact_execution_mode='SHARED'
@@ -285,7 +326,8 @@ export function createPhase4PrivacyStore(core,queue) {
     await client.execute({sql:'DELETE FROM health_purge_replacements WHERE user_id=? AND purge_id=?',args:[userId,purgeId]});
   }
   async function verify(control,purgeId) {
-    await ledger(control,purgeId);
+    const purge=await ledger(control,purgeId);
+    if(await isScopedJournalCommit(core,purge))return verifyJournalCorrection(core,purge,redactor);
     await redactor.verifyNoUnclassifiedPlaintext(control.userId);
     await stage5PrivacyIndex(core,control.userId,{verifyRemaining:true});
     const targets=(await client.execute({sql:'SELECT * FROM health_purge_targets WHERE user_id=? AND purge_id=?',args:[control.userId,purgeId]})).rows;

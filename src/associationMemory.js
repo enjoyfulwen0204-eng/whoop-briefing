@@ -1,6 +1,7 @@
-import {recordInsight,reviseInsight,nextStatusFor} from './healthMemory.js';
+import {recordInsight,reviseInsight,nextStatusFor,statusFromEvidence} from './healthMemory.js';
 import {localDate} from './time.js';
-import {renderAssociations} from './onDemandAssociations.js';
+import {dataQualityOf} from './analytics/correlation.js';
+import {associationFactRefs,renderAssociations} from './onDemandAssociations.js';
 import {currentExecutionBudget} from './executionBudget.js';
 
 export const MEMORY_VERSION='b2-memory-v1';
@@ -16,34 +17,71 @@ export async function latestMemory(db,id){
  const rows=await db.getRecentInsights(id);if(rows.length>500)throw Error('INSIGHT_HISTORY_BOUNDS');
  const seen=new Set();return rows.filter(row=>{if(!memoryEvidence(row)||seen.has(row.subject))return false;seen.add(row.subject);return true;});
 }
+// The invalidated tip is the durable recomputation request. A committed successor
+// consumes it atomically. A budget cutoff or failed read leaves it for the next night.
+async function staleMemory(db,id,subject=null){
+ const rows=(await db.raw.execute({sql:`SELECT id,version,subject,status,first_detected_at FROM health_insights h
+  WHERE user_id=? AND insight_type='journal_association' AND substr(subject,1,?)=?
+  AND invalidated_at IS NOT NULL AND legacy_classification IS NOT 'PHASE4' AND content_state IS NOT 'REDACTED'
+  AND NOT EXISTS(SELECT 1 FROM health_insights newer WHERE newer.user_id=h.user_id AND newer.subject=h.subject AND newer.id>h.id)
+  ${subject?'AND subject=?':''} LIMIT 501`,args:[id,MEMORY_VERSION.length+1,MEMORY_VERSION+':',...(subject?[subject]:[])]})).rows;
+ if(rows.length>500)throw Error('INSIGHT_HISTORY_BOUNDS');
+ return rows;
+}
+export async function hasPendingAssociationMemory(db,id){
+ return (await staleMemory(db,id)).some(row=>row.status!=='RETIRED');
+}
+function evaluateMemory(view,topic,metricName){
+ const metric=topic.evidence?.find(m=>m.metric===metricName);
+ const measured=Number.isFinite(metric?.effectSize);
+ const shown=topic.metrics.filter(m=>measured&&m.metric===metricName);
+ const persistedTopic={...topic,evidence:undefined,metrics:shown};
+ // A different eligible metric cannot establish this one's association.
+ if(!measured)persistedTopic.status='INSUFFICIENT';
+ const evidence={version:MEMORY_VERSION,topic:topic.topic,metric:metricName,n:measured?metric.n:0,
+  exposed:measured?metric.exposed:topic.exposed,unexposed:measured?metric.unexposed:topic.unexposed,
+  pearson:measured?metric.effectSize:null,difference:measured?metric.difference:null,view:{today:view.today,topics:[persistedTopic]}};
+ const refs=view[associationFactRefs]?.get(topic.topic);
+ if(refs)evidence.inputFactRefs=[...refs].sort();
+ return {insightType:'journal_association',subject:`${MEMORY_VERSION}:${topic.topic}:${metricName}`,
+  statement:renderAssociations(evidence.view,'en'),evidence,sampleCount:evidence.n,
+  effectSize:measured?(shown.length?metric.effectSize:0):null};
+}
 export async function updateAssociationMemory({db,user,reader,view,now=new Date()}){
- const day=localDate(now,user.timezone);
- for(const topic of view.topics)for(const metric of topic.evidence??[]){
-  if(currentExecutionBudget()&&currentExecutionBudget().remainingMs()<10000)return {status:'PARTIAL'};
-  if(!Number.isFinite(metric.effectSize))continue;
-  await db.transaction(async()=>{
-   await reader.assertFresh(user.id,view);await db.assertAccountActive(user.id,user.lifecycleGeneration);
-   const subject=`${MEMORY_VERSION}:${topic.topic}:${metric.metric}`;
-   const current=(await latestMemory(db,user.id)).find(row=>row.subject===subject);
-   // An acknowledged or uncertain commit is reconciled by persisted evidence;
-   // the same day's retry cannot advance the state machine a second time.
-   if(current&&memoryEvidence(current)?.evaluatedDay===day)return;
-   if(current?.status==='RETIRED')return; // Terminal means terminal.
-   const shown=topic.metrics.filter(m=>m.metric===metric.metric);
-   const evidence={version:MEMORY_VERSION,evaluatedDay:day,topic:topic.topic,metric:metric.metric,
-    n:metric.n,exposed:metric.exposed,unexposed:metric.unexposed,pearson:metric.effectSize,
-    difference:metric.difference,view:{today:view.today,topics:[{...topic,evidence:undefined,metrics:shown}]}};
-   const payload={insightType:'journal_association',subject,statement:renderAssociations(evidence.view,'en'),
-    evidence,sampleCount:metric.n,effectSize:shown.length?metric.effectSize:0};
-   const unchanged=current&&nextStatusFor(current.status,{sampleCount:payload.sampleCount,effectSize:payload.effectSize,previousEffectSize:current.effect_size})===current.status;
-   evidence.statusChangedAt=unchanged?memoryEvidence(current)?.statusChangedAt??null:now.toISOString();
-   if(current){
-    const revised=await reviseInsight(db,user.id,current.id,payload,{now});
-    if(!revised.ok)throw Object.assign(Error('INSIGHT_REVISION_FENCED'),{code:'INSIGHT_REVISION_FENCED'});
-   }
-   else if(shown.length)await recordInsight(db,user.id,payload,{now});
-   await reader.assertFresh(user.id,view);
-  });
+ const day=localDate(now,user.timezone),held=await staleMemory(db,user.id);
+ for(const topic of view.topics){
+  const prefix=`${MEMORY_VERSION}:${topic.topic}:`;
+  const metrics=new Set((topic.evidence??[]).filter(metric=>Number.isFinite(metric.effectSize)).map(metric=>metric.metric));
+  for(const row of held)if(row.status!=='RETIRED'&&row.subject.startsWith(prefix))metrics.add(row.subject.slice(prefix.length));
+  for(const metric of metrics){
+   if(currentExecutionBudget()&&currentExecutionBudget().remainingMs()<10000)return {status:'PARTIAL'};
+   await db.transaction(async()=>{
+    await reader.assertFresh(user.id,view);
+    await db.assertAccountActive(user.id,user.lifecycleGeneration);
+    const payload=evaluateMemory(view,topic,metric);
+    const {subject,evidence}=payload;
+    evidence.evaluatedDay=day;
+    const pending=held.some(row=>row.subject===subject)?(await staleMemory(db,user.id,subject))[0]:null;
+    if(pending?.status==='RETIRED')return; // Withdrawn terminal notification; never resurrect its topic.
+    if(pending){
+     // Re-derive confidence from corrected inputs, preserving the old result and
+     // version chain even when the fresh calculation no longer has enough days.
+     evidence.statusChangedAt=null;
+     await db.createInsight(user.id,{...payload,version:pending.version+1,supersedesId:pending.id,
+      firstDetectedAt:pending.first_detected_at,status:statusFromEvidence(payload),confidence:dataQualityOf(payload.sampleCount)},{now});
+    }else{
+     const current=(await latestMemory(db,user.id)).find(row=>row.subject===subject);
+     if(current&&(memoryEvidence(current)?.evaluatedDay===day||current.status==='RETIRED'))return;
+     const unchanged=current&&nextStatusFor(current.status,{sampleCount:payload.sampleCount,effectSize:payload.effectSize,previousEffectSize:current.effect_size})===current.status;
+     evidence.statusChangedAt=unchanged?memoryEvidence(current)?.statusChangedAt??null:now.toISOString();
+     if(current){
+      const revised=await reviseInsight(db,user.id,current.id,payload,{now});
+      if(!revised.ok)throw Object.assign(Error('INSIGHT_REVISION_FENCED'),{code:'INSIGHT_REVISION_FENCED'});
+     }else if(evidence.view.topics[0].metrics.length)await recordInsight(db,user.id,payload,{now});
+    }
+    await reader.assertFresh(user.id,view);
+   });
+  }
  }
  return {status:'SUCCESS'};
 }

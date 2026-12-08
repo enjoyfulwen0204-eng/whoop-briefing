@@ -8,12 +8,25 @@ import {currentExecutionBudget} from './executionBudget.js';
 import {deviationSignal} from './signals.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 export const ASSOCIATION_METRICS=Object.freeze(['hrv','recovery','rhr','sleep_performance']);
+// Internal source identities travel with the calculated view, outside its serializable
+// presentation. Only the nightly writer persists them on the relevant result.
+export const associationFactRefs=Symbol('journal association source revisions');
 const scope=new AsyncLocalStorage();
 export const withAssociationTick=fn=>scope.run(new Map(),fn);
 /** Inputs are current, validated facts. Missing/ambiguous exposure never becomes
  * a control day. A conflicting day is excluded rather than guessed. */
 export function calculateAssociations({facts,days,today}){
  const from=addDays(today,1-ASSOCIATION_WINDOW_DAYS),baselineFrom=addDays(today,-29),byDate=new Map(days.filter(d=>d.health_date>=from&&d.health_date<=today).map(d=>[d.health_date,d]));
+ const inputRefs=new Map();
+ for(const fact of facts){
+  if(fact.fact_status!=='ACTIVE'||fact.content_state!=='PRESENT'||!fact.health_date
+    ||!byDate.has(addDays(fact.health_date,1)))continue;
+  if(!inputRefs.has(fact.category))inputRefs.set(fact.category,new Set());
+  const refs=inputRefs.get(fact.category);
+  if(!refs)continue;
+  if(!/^[a-f0-9]{64}$/.test(fact.privacy_artifact_id??'')||refs.size>=500)inputRefs.set(fact.category,null);
+  else refs.add(fact.privacy_artifact_id);
+ }
  const result=TOPICS.map(topic=>{
   const exposure=journalExposureDays(facts,{topic,fromDate:addDays(from,-1),toDate:addDays(today,-1)});
   const yes=[],no=[];
@@ -29,7 +42,7 @@ export function calculateAssociations({facts,days,today}){
   return {topic,exposed:yes.length,unexposed:no.length,status:yes.length<ASSOCIATION_MIN_DAYS_PER_GROUP||no.length<ASSOCIATION_MIN_DAYS_PER_GROUP||eligibleMetrics===0?'INSUFFICIENT':metrics.length?'ASSOCIATION':'NO_DIFFERENCE',metrics,evidence};
  });
  const signals=ASSOCIATION_METRICS.map(metric=>deviationSignal({metric,anchorDate:today,series:[...byDate.values()].map(d=>({date:d.health_date,value:d[metric]})).filter(d=>Number.isFinite(d.value)),capabilityStatus:'SUPPORTED'})).filter(Boolean);
- return {today,topics:result,signals};
+ return {today,topics:result,signals,[associationFactRefs]:inputRefs};
 }
 const TEXT={
  'zh-TW':{title:'🔍 可能的關聯（不代表因果）',counts:(a,b)=>`有 ${a} 天 vs 沒有 ${b} 天`,missing:'資料還不夠',need:`兩邊各需要至少 ${ASSOCIATION_MIN_DAYS_PER_GROUP} 天`,none:'目前看不出明顯差異',next:'的隔天',high:'高',low:'低',point:'分',sleep:'睡眠表現',rhr:'靜止心率'},

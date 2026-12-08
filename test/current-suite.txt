@@ -91,6 +91,7 @@ test/stage-memory-diagnostics.test.js
 test/transport-memory-diagnostics.test.js
 test/journal-correction-retained-history.test.js
 test/journal-correction-transaction.test.js
+test/journal-correction-boundaries.test.js
 test/stage7-scoped-correction-recovery.test.js
 test/stage7-scheduled-correction-recovery.test.js
 test/stage7-legacy-correction-recovery.test.js

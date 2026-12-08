@@ -23,20 +23,28 @@ async function fixture(t){
 }
 test('actual extras auth/release/proof/identity checks reject before admitted work and cache same request',async t=>{
  const f=await fixture(t),secret='x'.repeat(32);let calls=0;
- const endpoint=createBriefingEndpoint({secret,now:()=>+f.core.now(),runPhase:()=>assert.fail('SYNC forbidden'),runExtras:({request})=>runExtrasService({...f.args,request,deps:{createFamily:()=>null,notifyPrediction:async()=>{calls++;return {status:'MODEL_UNQUALIFIED'};}}})});
+ const endpoint=createBriefingEndpoint({secret,now:()=>+f.core.now(),runtimeCounts:()=>({ownedDbClients:1,menuSeen:2,menuPending:0,privateValue:'never-log-this'}),runPhase:()=>assert.fail('SYNC forbidden'),runExtras:({request})=>runExtrasService({...f.args,request,deps:{createFamily:()=>null,notifyPrediction:async()=>{calls++;return {status:'MODEL_UNQUALIFIED'};}}})});
  const call=async(r,signature)=>{const body=JSON.stringify(r),args={timestamp:String(+f.core.now()),requestId:r.requestId,method:'POST',path:EXTRAS_PATH,body};return endpoint({url:EXTRAS_PATH,method:'POST',headers:{'content-type':'application/json','x-briefing-timestamp':args.timestamp,'x-briefing-request-id':r.requestId,'x-briefing-signature':signature??signTriggerRequest(args,secret)}},body);};
  assert.equal((await call(f.request,'bad')).status,401);
  assert.equal((await call({...f.request,releaseSha:'a'.repeat(40)})).status,403);
  assert.equal((await call({...f.request,configProof:'b'.repeat(64)})).status,503);assert.equal(calls,0);
- const samples=[];
+ const samples=[],details=[];
  t.mock.method(console,'log',line=>{
    const row=JSON.parse(line);
    if(row.event==='scheduler_round_memory')samples.push(row);
+   if(row.event==='scheduler_memory_detail')details.push(row);
  });
  assert.equal((await call(f.request)).status,200);assert.equal((await call(f.request)).status,200);assert.equal(calls,1);
  assert.equal(samples.length,1);
  assert.deepEqual(Object.keys(samples[0]).sort(),['event','external','heapUsed','rss']);
  for(const field of ['external','heapUsed','rss'])assert.ok(Number.isSafeInteger(samples[0][field])&&samples[0][field]>0);
+ assert.equal(details.length,1);
+ const [row]=details;
+ for(const field of ['heapUsed','external','rss'])assert.equal(row[field],samples[0][field]);
+ assert.deepEqual([row.ownedDbClients,row.menuSeen,row.menuPending],[1,2,0]);
+ for(const key of ['uptimeSeconds','arrayBuffers','recentRequests','liveScopes','activeCallbacks','liveReceivers','timezoneFormatters'])assert.ok(Number.isSafeInteger(row[key]));
+ assert.ok(row.spaces.old_space.used>0 && row.spaces.old_space.allocated>=row.spaces.old_space.used);
+ assert.doesNotMatch(JSON.stringify(row),/never-log-this|privateValue/);
 });
 test('companion never creates family or runs prediction; extras never creates companion, deferrals visible at HTTP 200',async t=>{
  const f=await fixture(t);let family=0,prediction=0,companion=0,briefUpdate=0,noSleep=0;

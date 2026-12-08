@@ -6,6 +6,7 @@ import {createStage7Development} from '../src/stage7Development.js';
 import {createStage7DailyExpiry,STAGE7_CLOSED_CALLBACK} from '../src/stage7DailyExpiry.js';
 import {activeQuestionLane,companionEngagementBusy} from '../src/companionEngagementGuard.js';
 import {TOPICS} from '../src/stage7Registry.js';
+import {createTelegramApi} from '../src/bot/api.js';
 
 const start=Date.parse('2026-09-19T00:00:00.000Z');
 const hour=3600000;
@@ -98,8 +99,11 @@ test('three hours start at confirmed delivery, even for an existing 48-hour card
 
 test('delete failure closes an unanswered card in quiet hours; permits tomorrow and preserves today’s delivery',async t=>{
   const f=await fixture(t,{topics:TOPICS});f.at(14*hour); // 22:00 Taipei
-  assert.deepEqual(await f.sweep(async()=>{throw Error('synthetic message already removed');}),{closed:1,deleted:0,failed:1});
-  assert.equal(JSON.parse((await f.readRoot()).diagnostics_json).dailyExpiry.status,'FAILED');
+  const api=createTelegramApi({botToken:'local',fetchImpl:async()=>Response.json({
+    ok:false,error_code:400,description:'Bad Request: message to delete not found',
+  },{status:400})});
+  assert.deepEqual(await f.sweep(a=>api.deleteMessage(a.chatId,a.messageId)),{closed:1,deleted:0,failed:1});
+  assert.deepEqual(JSON.parse((await f.readRoot()).diagnostics_json).dailyExpiry,{status:'FAILED',reason:'DELETE_MESSAGE_NOT_FOUND'});
   assert.equal((await activeFacts(f)).length,0);
   assert.equal((await f.companion.prepareAfterBrief({...f.input,healthDay:'2026-09-19'})).status,'QUIET_HOURS');
   f.at(24*hour);

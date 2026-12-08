@@ -8,9 +8,11 @@ import {runningReleaseSha} from './phase4Release.js';
 import {publicBetaConfiguration,publicBetaKeys} from './publicBetaConfig.js';
 import {CONTINUATION_PATH,validateContinuationQuery} from './phase4Continuation.js';
 import {MORNING_READINESS_PATH,validateMorningReadinessRequest} from './morningReadiness.js';
+import {beginMemoryStage, endMemoryStage, webhookHours} from './stageMemoryDiagnostics.js';
+import {recordRoundMemory} from './roundMemory.js';
 
 export function createBriefingEndpoint({
-  secret, runPhase, discoverContinuation, runReadiness, runCompanion, runAnalytics, runExtras, now = () => Date.now(), maxBodyBytes = BRIEFING_TRIGGER.MAX_BODY_BYTES,environment=process.env,
+  secret, runPhase, discoverContinuation, runReadiness, runCompanion, runAnalytics, runExtras, runtimeCounts, now = () => Date.now(), maxBodyBytes = BRIEFING_TRIGGER.MAX_BODY_BYTES,environment=process.env,
 }) {
   if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32) {
     throw new Error('BRIEFING_TRIGGER_SECRET must be at least 32 bytes');
@@ -83,7 +85,10 @@ export function createBriefingEndpoint({
     }
     const started=Date.now();
     log.info('briefing_trigger_received',{source:'cloudflare',phase:parsed.phase});
+    const stage = extras ? 'extras' : companion ? 'companion' : parsed.phase === 'SYNC' ? 'sync' : null;
+    webhookHours.flush();
     const promise=(async()=>{
+      const sample = beginMemoryStage(stage);
       try {
         const response=await (extras?runExtras:analytics?runAnalytics:companion?runCompanion:readiness?runReadiness:runPhase)({request:parsed,body});
         log.info('briefing_trigger_finished',{source:'cloudflare',phase:parsed.phase,duration_ms:Date.now()-started});
@@ -95,14 +100,10 @@ export function createBriefingEndpoint({
         return {status:code==='EXECUTION_STALE_REQUEST'?410:['REQUEST_ID_CONFLICT','REQUEST_PENDING','REQUEST_SCOPE_PENDING'].includes(code)?409:['SYNC_HANDOFF_REJECTED','RELEASE_CHECKOUT_MISMATCH'].includes(code)?403:503,
           body:{ok:false,error:code,...(code==='REQUEST_PENDING'&&Number.isSafeInteger(error.retryAfterMs)&&error.retryAfterMs>=0&&error.retryAfterMs<=225000?{retryAfterMs:error.retryAfterMs}:{})}};
       } finally {
+        endMemoryStage(stage, sample);
         // Extras is the last common phase of every natural tick. Its owned DB
         // has closed here. Use the same point on nights with optional analytics.
-        if (extras) {
-          try {
-            const {heapUsed, external, rss} = process.memoryUsage();
-            console.log(JSON.stringify({event: 'scheduler_round_memory', heapUsed, external, rss}));
-          } catch { /* Telemetry must not change the scheduler response. */ }
-        }
+        if (extras) recordRoundMemory(recent.size, runtimeCounts);
       }
     })();
     recent.set(requestId,{at,identity,promise});

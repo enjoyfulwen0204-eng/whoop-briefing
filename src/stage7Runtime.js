@@ -29,6 +29,7 @@ import {localDate} from './time.js';
 import {createStage7ReplyAuthority} from './stage7ReplyAuthority.js';
 import {workStepOptions} from './phase4WorkStep.js';
 import {runCompanionStep} from './companionStep.js';
+import {measureMemoryStage} from './stageMemoryDiagnostics.js';
 export function stage7Configuration(environment={}){
  const dynamic=betaEnabled(environment);
  const mode=environment.STAGE7_COMPANION??'off',raw=environment.STAGE7_COMPANION_USER_IDS??'',automatic=environment.STAGE7_AUTOMATIC??'off';
@@ -178,7 +179,8 @@ export async function createStage7Runtime({db,keys,env,environment={},admission,
   const day=localDate(now(),user.timezone),actor=await companion.interactions.authenticate({user,chatId});
   if(!await captureStage7Enrollment({core,db,actor}))return {status:'ENROLLMENT_NOT_READY'};
   if(!env.dryRun){
-   const {closed,deleted,failed}=await expiry.sweep({user,chatId,actor},provider.deleteExpiredCard);
+   const {closed,deleted,failed}=await measureMemoryStage('journal_expiry',
+    ()=>expiry.sweep({user,chatId,actor},provider.deleteExpiredCard));
    if(closed||deleted||failed)log.info('journal_daily_batch_cleanup',{closed,deleted,failed});
   }
   const locale=await db.getLocale(user.id),telegram=createTelegram({botToken:env.telegramBotToken,chatId,db,locale,dryRun:env.dryRun});

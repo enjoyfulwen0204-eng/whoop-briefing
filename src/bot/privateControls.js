@@ -80,6 +80,6 @@ export function createCommandMenus({db,enrollment,api}){
    return attachKeyboard(reply,c);
   }catch{console.warn(JSON.stringify({event:'telegram_menu_update_failed'}));return reply;}
  }
- return {sync,initialize,prepare};
+ return {sync,initialize,prepare,counts:()=>({menuSeen:seen.size,menuPending:pending.size})};
 }
 export const timedEnergyEnabled=async(store,id)=>(await store.read('member',id))?.timedEnergy!==false;

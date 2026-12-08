@@ -13,6 +13,7 @@ import {validImmediateMessage,validApiSuccess,validMessageId} from '../telegramA
 import { TELEGRAM_BOT } from '../config.js';
 import { SEND_OUTCOME, tagOutcome } from '../sendOutcome.js';
 import { log } from '../logger.js';
+import {classifyDeleteRejection} from '../telegramDeleteDiagnostics.js';
 
 export class TelegramApiError extends Error {
   constructor(message, {
@@ -116,8 +117,11 @@ export function createTelegramApi({
     if (definiteReject || json?.ok === false) {
       // 429 會帶 parameters.retry_after（秒）
       const retryAfter = Number(json?.parameters?.retry_after);
-      throw new TelegramApiError(
-        `Telegram ${res.status}: ${json?.description ?? raw.slice(0, 200)}`,
+      const deleteReason = method === 'deleteMessage'
+        ? classifyDeleteRejection(json?.description, Number.isInteger(json?.error_code) ? json.error_code : res.status)
+        : null;
+      const error = new TelegramApiError(
+        deleteReason ?? `Telegram ${res.status}: ${json?.description ?? raw.slice(0, 200)}`,
         {
           status: res.status,
           retryAfterMs: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null,
@@ -125,6 +129,8 @@ export function createTelegramApi({
           sendStage: 'telegram_rejected',
         },
       );
+      if (deleteReason) error.deleteReason = deleteReason;
+      throw error;
     }
 
     // 2xx 但 body 不是合法 JSON（截斷 / 中間設備插手）。

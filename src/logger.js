@@ -1,3 +1,4 @@
+import {deleteReasons} from './telegramDeleteDiagnostics.js';
 /**
  * Structured log（一行一個 JSON），並自動遮蔽 token / key。
  * Render 的 log 面板直接看得懂，也方便日後 grep。
@@ -51,7 +52,7 @@ const COUNT_FIELDS=new Set(['attempt','attempts','count','question_count','close
   'metadata_query_count','runtime_readmissions','completed_operations','failed_operations','max_duration_ms','operation_sequence','operation_count','remaining_ms','outstanding_operations','dropped_events','db_http_requests','whoop_requests','model_requests','telegram_requests','retry_count',
   'timed_out','cancelled','throttled','scope_missing','estimated_micro_usd','budget_micro_usd']);
 const ENUM_FIELDS=new Set(['operation','status','state','result','reason','code','error_code','quality','level','class','resource','resource_type','mode','source','provider','outcome','phase','stop_reason']);
-const SAFE_ENUMS=new Set(['OK','PHASE_ADMISSION','PHASE_CLAIM','PHASE_WORK','PHASE_SETTLEMENT','WEBHOOK_DRAIN','ONBOARDING','USER_RUN','USER_MAINTENANCE',
+const SAFE_ENUMS=new Set([...deleteReasons,'OK','PHASE_ADMISSION','PHASE_CLAIM','PHASE_WORK','PHASE_SETTLEMENT','WEBHOOK_DRAIN','ONBOARDING','USER_RUN','USER_MAINTENANCE',
   'WHOOP_AUTH','DAILY_REPORT','WEEKLY_REPORT','WHOOP_SYNC','FAST_RECONCILIATION','PROACTIVE','ANALYSIS_INPUTS','PREDICTION','HEALTHSPAN','SYSTEM_MAINTENANCE','DB_QUERY','DB_METADATA','RUNTIME_READMISSION','DB_HTTP','WHOOP_HTTP','WHOOP_BODY','MODEL_HTTP','MODEL_BODY','TELEGRAM_HTTP','TELEGRAM_BODY',
   'ACTIVE','INACTIVE','PENDING','RUNNING','COMPLETED','FAILED','RETRY','READY','BLOCKED','UNAVAILABLE',
   'SHADOW','LIVE','DELIVERED','AMBIGUOUS','DELIVERY_STARTED','NOT_REQUIRED','ACTION_READY','REDACTED','PRESENT','COMPLETE',

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import {presentPrivate,createCommandMenus,fixedJournal} from './privateControls.js';
+import {startAllocationSampler} from '../allocationSampler.js';
+import {startTransportDiagnostics} from '../transportDiagnostics.js';
 import {createBetaEnrollment,betaEnabled} from '../betaEnrollment.js';
 import {renderAdminUsers} from '../aiMonthlyBudget.js';
 import {ANALYTICS_PATH,runNightAnalytics} from '../nightAnalytics.js';
@@ -58,6 +60,7 @@ import {createSettings} from './settings.js';
 
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import {webhookHours} from '../stageMemoryDiagnostics.js';
 import { randomUUID } from 'node:crypto';
 
 import { loadDotEnvIfPresent, loadEnv, TELEGRAM_BOT, WHOOP_WEBHOOK } from '../config.js';
@@ -356,6 +359,7 @@ export function createWebhookHandler({
       return send(res, 401, { ok: false });
     }
 
+    webhookHours.countTelegram();
     const body = await readBody(req, { limit: maxBodyBytes });
     if (!body.ok) {
       log.warn('telegram_webhook_body_rejected', { reason: body.reason });
@@ -462,14 +466,18 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
   // reconstruction from identical key bytes, never request-supplied authority.
   if(runtimeEpoch!==undefined)requireSupervisorRuntimeEpochScope(runtimeEpoch,authorityKeys,{url:env.tursoUrl});
 
-  let db,continuation;const ownedDatabases=new Set();
+  let db,continuation,sampler;const ownedDatabases=new Set();
+  startTransportDiagnostics();
   const ownDb=()=>{
     const runtimeProfile=schemaTransitionRuntimeProfileFor({environment:selectedEnvironment,keys:authorityKeys});
     const owned=createDb({url:env.tursoUrl,authToken:env.tursoToken,phase4Keys:authorityKeys,runtimeProfile,runtimeEpoch});
     ownedDatabases.add(owned);return owned;
   };
   const closeOwned=async owned=>{if(ownedDatabases.has(owned)){await owned.close();ownedDatabases.delete(owned);}};
-  const lifecycle=createBusinessWebhookLifecycle({stopBackground:()=>continuation?.stop(),closeDatabase:async()=>{
+  const lifecycle=createBusinessWebhookLifecycle({stopBackground:()=>{
+    sampler?.stop();
+    return continuation?.stop();
+  },closeDatabase:async()=>{
     const failures=[];for(const owned of [...ownedDatabases])try{await closeOwned(owned);}catch(error){failures.push(error);}
     if(failures.length)throw Object.assign(new AggregateError(failures,'BUSINESS_DATABASE_CLOSE_FAILED'),{code:'BUSINESS_DATABASE_CLOSE_FAILED'});
   }});
@@ -583,6 +591,10 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
   }
   const briefingEndpoint = schedulerConfigured
     ? createBriefingEndpoint({ secret: briefingTriggerSecret,
+      runtimeCounts:()=>({
+        ownedDbClients:ownedDatabases.size,
+        ...(menus?.counts()??{menuSeen:0,menuPending:0}),
+      }),
       environment:selectedEnvironment,runPhase:withOwnedDb(runExecutionPhase),discoverContinuation:withOwnedDb(discoverExecutionContinuation),runReadiness:withOwnedDb(runMorningReadiness),runCompanion:withOwnedDb(runCompanionService),runAnalytics:withOwnedDb(runNightAnalytics),runExtras:withOwnedDb(runExtrasService) }) : null;
 
   // ---- OAuth 回呼（V1.2 Phase 3.5）---------------------------------------
@@ -648,7 +660,10 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
   });
   return Object.freeze({handler,db,closeAdmission:lifecycle.closeAdmission,waitForDrained:lifecycle.waitForDrained,dispose:lifecycle.dispose,
     status:()=>Object.freeze({...lifecycle.status(),ownedDatabases:ownedDatabases.size}),
-    startBackground:()=>startWebhookBackground(lifecycle,continuation,menus),
+    startBackground:()=>{
+      startWebhookBackground(lifecycle,continuation,menus);
+      sampler??=startAllocationSampler();
+    },
   });
   }catch(error){
     try{lifecycle.closeAdmission('construction_failure_0001');await lifecycle.dispose({signal:new AbortController().signal});}

@@ -7,6 +7,7 @@ import {profileRevision} from './profileRevision.js';
 import {traceExecutionOperation,countExecutionTelemetry} from './executionTelemetry.js';
 import {readOnlyProcessingCheck} from './processingTransaction.js';
 import {hranaPayload,closeOnlyPayload,closeHranaStream,closeLateHranaResponse} from './hranaCleanup.js';
+import {notePendingHranaBaton} from './transportDiagnostics.js';
 import {currentExecutionBudget,abortableResponse} from './executionBudget.js';
 import {validMessageId} from './telegramAcknowledgment.js';
 import {bindExecutionApi} from './phase4WorkStep.js';
@@ -108,8 +109,13 @@ export function createDb({ url, authToken, phase4Keys,fetch,runtimeProfile,runti
     const request=new Request(original,{signal:AbortSignal.any([budget.signal,...[input?.signal,init?.signal].filter(Boolean)])});
     const work=Promise.resolve().then(()=>{budget.assert();return traceExecutionOperation('DB_HTTP',()=>{budget.assert();countExecutionTelemetry('db_http_requests');return providerFetch(request);});});
     if(payload?.baton){
-      const set=pendingStreams.get(payload.baton)??new Set();set.add(work);pendingStreams.set(payload.baton,set);
-      work.finally(()=>{set.delete(work);if(!set.size)pendingStreams.delete(payload.baton);}).catch(()=>{});
+      let set=pendingStreams.get(payload.baton);
+      if(!set){set=new Set();pendingStreams.set(payload.baton,set);notePendingHranaBaton(1);}
+      set.add(work);
+      work.finally(()=>{
+        set.delete(work);
+        if(!set.size){pendingStreams.delete(payload.baton);notePendingHranaBaton(-1);}
+      }).catch(()=>{});
     }
     work.then(response=>{if((budget.signal.aborted||request.signal.aborted)&&payload)void closeLateHranaResponse(providerFetch,original,response);},()=>{});
     try{return await abortableResponse(work,budget.signal);}

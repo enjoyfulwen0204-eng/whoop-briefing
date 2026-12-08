@@ -85,3 +85,6 @@ test/e3-journal-edit.test.js
 test/daily-ambiguous-count.test.js
 test/e31-journal-transport.test.js
 test/e31-journal-expiry.test.js
+test/allocation-sampler.test.js
+test/stage-memory-diagnostics.test.js
+test/transport-memory-diagnostics.test.js

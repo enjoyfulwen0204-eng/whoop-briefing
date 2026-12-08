@@ -80,7 +80,13 @@ test('all eight step timings are sanitized; result identity and recoverable/nonr
  for(const step of ['daily','coach','weekly','low','insight','family_daily','family_alert','family_weekly']){
   const result={status:'DELIVERED',health:'PRIVATE_HEALTH_SENTINEL'};assert.equal(await runCompanionStep({...args,step,run:async()=>result}),result);
  }
- assert.equal(logs.length,8);for(const log of logs){assert.deepEqual(Object.keys(log).sort(),['duration_ms','event','status','step','user']);assert.equal(log.event,'companion_step_timing');assert.ok(Number.isSafeInteger(log.duration_ms)&&log.duration_ms>=0);assert.equal(log.user,fixtureKeys.lookup(['companion-diagnostic-user-v1',args.userId]));}
+ const timings=logs.filter(row=>row.event==='companion_step_timing');
+ const memory=logs.filter(row=>row.event==='scheduler_stage_heap');
+ assert.deepEqual(memory.map(row=>[row.stage,row.before]),[
+  ['journal_card',1],['journal_card',0],['family_daily',1],['family_daily',0],
+ ]);
+ assert.equal(logs.length,timings.length+memory.length);
+ assert.equal(timings.length,8);for(const log of timings){assert.deepEqual(Object.keys(log).sort(),['duration_ms','event','status','step','user']);assert.ok(Number.isSafeInteger(log.duration_ms)&&log.duration_ms>=0);assert.equal(log.user,fixtureKeys.lookup(['companion-diagnostic-user-v1',args.userId]));}
  assert.deepEqual(await runCompanionStep({...args,step:'coach',run:async()=>{throw Object.assign(Error('PRIVATE_HEALTH_SENTINEL'),{code:'PHASE4_SOURCE_NOT_FOUND'});}}),{status:'SKIPPED'});assert.equal(logs.at(-1).status,'SKIPPED');
  const err=Error('PRIVATE_HEALTH_SENTINEL');await assert.rejects(runCompanionStep({...args,step:'insight',run:async()=>{throw err;}}),e=>e===err);assert.equal(logs.at(-1).status,'EXCEPTION');
  const privateResult={status:'private payload'};assert.equal(await runCompanionStep({...args,step:'daily',run:async()=>privateResult}),privateResult);assert.equal(logs.at(-1).status,'UNKNOWN');assert.doesNotMatch(JSON.stringify(logs),/PRIVATE_HEALTH_SENTINEL|synthetic-private-id|private payload/);

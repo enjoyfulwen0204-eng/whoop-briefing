@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {measureMemoryStage} from './stageMemoryDiagnostics.js';
 import {createMorningSnapshotStore} from './morningReportSnapshot.js';
 import {MORNING_RESOURCES,readMorningHistory} from './morningSources.js';
 import {captureWhoopInput,assertWhoopInput} from './whoopInputFence.js';
@@ -472,7 +473,8 @@ async function runForUserOwned({
   // 報告的條件維持原樣（health_date 去重 + report_claims），完全沒有放寬。
   if (locale && !due.dailySettled) {
     try {
-      out.daily = await traceExecutionOperation('DAILY_REPORT',async()=>await deps.morning?.daily(ctx)??daily(ctx));
+      out.daily = await traceExecutionOperation('DAILY_REPORT', () => measureMemoryStage(
+        'morning_report', async () => await deps.morning?.daily(ctx) ?? daily(ctx)));
       if (readinessOnly && out.daily?.status === 'delivery_ambiguous' && out.daily.newAmbiguity !== false) {
         out.errors.push({stage: 'daily', error: 'delivery_ambiguous'});
       }

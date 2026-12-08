@@ -1,6 +1,8 @@
 import {isJournalCallback} from './stage7Cards.js';
 import {canResumeDirectAnswer,dailyBatch} from './stage7DailyBatch.js';
 import {assertStage7Enrollment} from './stage7Enrollment.js';
+import {deleteFailureReason} from './telegramDeleteDiagnostics.js';
+import {log} from './logger.js';
 
 const HOUR = 60 * 60 * 1000;
 export const DAILY_CARD_TTL_MS = 3 * HOUR;
@@ -132,15 +134,17 @@ export function createStage7DailyExpiry({core,db,companion}) {
       if(item.completed)continue;
       const {authority,newlyClosed}=item;
       if(newlyClosed)result.closed++;
-      let success=false;
-      try{await deleteMessage(authority);success=true;}catch{/* terminal even when user already removed the message */}
-      await transaction(async()=>{
+      let failureReason;
+      try{await deleteMessage(authority);}catch(error){failureReason=deleteFailureReason(error);}
+      const settled=await transaction(async()=>{
         await core.assertControl(actor.control);
         const parent=await interactions.read(authority.userId,authority.interactionId);
         if(JSON.parse(parent?.diagnostics_json??'null')?.dailyExpiry?.claimId!==authority.claimId)return;
-        await updateExpiry(actor,parent,'EXPIRED',{status:success?'DELETED':'FAILED'});
-        result[success?'deleted':'failed']++;
+        await updateExpiry(actor,parent,'EXPIRED',failureReason?{status:'FAILED',reason:failureReason}:{status:'DELETED'});
+        result[failureReason?'failed':'deleted']++;
+        return true;
       });
+      if(settled&&failureReason)log.warn('journal_daily_batch_delete_failed',{reason:failureReason});
     }
     return result;
   }

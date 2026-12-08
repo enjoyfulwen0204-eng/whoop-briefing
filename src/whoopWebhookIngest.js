@@ -32,6 +32,7 @@
 
 import { WHOOP_WEBHOOK } from './config.js';
 import { verifyWhoopWebhook, WHOOP_AUTH_FAILURE } from './whoopWebhookAuth.js';
+import {webhookHours} from './stageMemoryDiagnostics.js';
 import { parseWhoopEvent, WHOOP_PARSE_FAILURE } from './whoopWebhookEvent.js';
 import { log, describeError } from './logger.js';
 
@@ -102,6 +103,7 @@ export function createWhoopWebhookIngest({
     }
 
     // ---- 2. 解析 -----------------------------------------------------------
+    webhookHours.countWhoop();
     const parsed = parseWhoopEvent(rawBody);
     if (!parsed.ok) {
       if (parsed.reason === WHOOP_PARSE_FAILURE.UNSUPPORTED_TYPE) {

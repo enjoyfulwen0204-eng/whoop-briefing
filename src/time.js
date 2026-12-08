@@ -9,6 +9,10 @@
 
 const DTF_CACHE = new Map();
 
+export function formatterCacheSize() {
+  return DTF_CACHE.size;
+}
+
 function dtf(tz) {
   let f = DTF_CACHE.get(tz);
   if (!f) {

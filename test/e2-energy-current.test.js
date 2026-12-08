@@ -8,7 +8,7 @@ import {followFixture} from './morningFollowupsFixture.js';
 const step=(_name,fn)=>fn(),predict=async()=>({status:'MODEL_UNQUALIFIED'});
 function fixture(hour=15,opts={}){
  const f=followFixture({at:'2026-11-03T'+String(hour-8).padStart(2,'0')+':10:00Z',gap:opts.gap??0});
- const input={...f.input,tick:f.input.now(),enrollment:{eligible:async()=>true,read:async()=>({timedEnergy:opts.enabled!==false})},
+ const input={...f.input,tick:f.input.now(),syncReady:async()=>true,enrollment:{eligible:async()=>true,read:async()=>({timedEnergy:opts.enabled!==false})},
  getBody:async()=>({identityCurrent:async()=>true,inspect:async({requestedAt,healthDate})=>{
    if(hour===18&&requestedAt.getUTCHours()===7&&opts.missingPast)throw Object.assign(Error('fixture'),{code:'NOT_REPRODUCIBLE_FROM_RETAINED_INPUTS'});
    return {calculation:{quality_state:opts.quality??'AVAILABLE',value:50,drivers:{initial_charge:70}},identity:[1],wakeAt:'fixture',healthDate};
@@ -24,6 +24,10 @@ test('only natural local :10 slots; an old tick never catches up in the next hou
 for(const [s,opts,action,code] of [['off',{enabled:false},null,'DISABLED_OR_INELIGIBLE'],['main sleep missing',{gap:1},null,'MAIN_SLEEP_MISSING'],['insufficient',{quality:'DEGRADED'},null,'BODY_DEGRADED'],['custom quiet',{},'setQuiet','QUIET_OR_PAUSED'],['paused',{},'setPaused','QUIET_OR_PAUSED']]){
  test('no scheduled send: '+s,async()=>{const f=fixture(15,opts);if(action)f[action](1);assert.equal((await f.run()).timed_energy,code);assert.equal(f.sent.length,0);});
 }
+test('a due slot without a member SYNC verifier never sends',async()=>{
+ const f=fixture(15);delete f.input.syncReady;
+ assert.equal((await f.run()).timed_energy,'MEMBER_SYNC_NOT_READY');assert.equal(f.sent.length,0);
+});
 test('fixed reports use report claims only: same slot twice sends once; unavailable historic comparison omits only that line',async()=>{
  const f=fixture(18,{missingPast:true});assert.equal((await f.run()).timed_energy,'DELIVERED');assert.deepEqual(f.sent,['🔋 18:00 電量 50']);
  assert.equal((await f.run()).timed_energy,'ALREADY_RESERVED');assert.equal(f.sent.length,1);

@@ -47,7 +47,7 @@ export async function readResponseBody(response,{controller,maxBytes=MAX_RESPONS
  }
 }
 export async function invoke(env,{fetchImpl=fetch,now=()=>Date.now(),sleep=delay,timeoutMs=TIMEOUT_MS,
- drainTimeoutMs=DRAIN_TIMEOUT_MS,setTimer=setTimeout,clearTimer=clearTimeout,signal,signImpl=signRequest,deadlineAt=Infinity}={}) {
+ drainTimeoutMs=DRAIN_TIMEOUT_MS,setTimer=setTimeout,clearTimer=clearTimeout,signal,signImpl=signRequest,deadlineAt=Infinity,requestRoot=crypto.randomUUID()}={}) {
  deadlineAt=Math.min(deadlineAt,now()+MAX_CONFIGURED_WINDOW_MS);
  const endpoint=new URL(env.BRIEFING_ENDPOINT_URL);
  if(endpoint.protocol!=='https:'||endpoint.pathname!==PATH||endpoint.search||endpoint.hash||/replace|placeholder/i.test(endpoint.hostname))throw error('configuration',true);
@@ -56,7 +56,7 @@ export async function invoke(env,{fetchImpl=fetch,now=()=>Date.now(),sleep=delay
  deadlineAt=Math.min(deadlineAt,now()+MAX_CONFIGURED_WINDOW_MS);
  const assertCaller=()=>{if(signal?.aborted)throw error('cancelled',true);if(now()>=deadlineAt)throw error('timeout',true);};
  assertCaller();
- const root=crypto.randomUUID();
+ const root=requestRoot;
  const continuation=env.BRIEFING_CONTINUATION_DISCOVERY==='on';
  if(![undefined,'on','off'].includes(env.BRIEFING_CONTINUATION_DISCOVERY))throw error('configuration',true);
  const scope=env.BRIEFING_CONTINUATION_SCOPE,syncContinuation=continuation&&syncScopes.has(scope),drainContinuation=continuation&&drainScopes.has(scope);
@@ -240,7 +240,7 @@ export async function invokeCompanion(env,{fetchImpl=fetch,now=Date.now,signImpl
   console.log(JSON.stringify({event:'companion_tick_ok',status:200,enabled:payload.enabled===true,...safeProgress(payload)}));return {ok:true,kind:payload.kind,deferredSteps:safeDeferredSteps(payload.deferredSteps)};
  }finally{controller.abort();try{void response?.body?.cancel().catch(()=>{});}catch{}clearTimer(timer);}
 }
-export async function invokeExtras(env,{scheduledTime=null,fetchImpl=fetch,now=Date.now,signImpl=signRequest,setTimer=setTimeout,clearTimer=clearTimeout,timeoutMs=55000}={}){
+export async function invokeExtras(env,{scheduledTime=null,nonce=crypto.randomUUID(),fetchImpl=fetch,now=Date.now,signImpl=signRequest,setTimer=setTimeout,clearTimer=clearTimeout,timeoutMs=55000}={}){
  if(![undefined,'off','on'].includes(env.BRIEFING_COMPANION_ENABLED))throw error('configuration',true);
  if(env.BRIEFING_COMPANION_ENABLED!=='on')return {enabled:false};
  const path='/internal/briefing/extras',endpoint=new URL(env.BRIEFING_ENDPOINT_URL);
@@ -248,7 +248,7 @@ export async function invokeExtras(env,{scheduledTime=null,fetchImpl=fetch,now=D
   ||new TextEncoder().encode(env.BRIEFING_TRIGGER_SECRET).length<32||!['OFF','SHADOW'].includes(env.BRIEFING_EXECUTION_MODE)
   ||!/^[a-f0-9]{40}$/.test(env.BRIEFING_RELEASE_SHA??'')||!/^[a-f0-9]{64}$/.test(env.BRIEFING_CONFIG_PROOF??'')
   ||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>55000)throw error('configuration',true);
- const requestId=(Number.isSafeInteger(scheduledTime)?'energy_'+scheduledTime+'_':'')+crypto.randomUUID(),timestamp=String(now()),body=canonical({requestId,releaseSha:env.BRIEFING_RELEASE_SHA,kind:'EXTRAS_V1',executionMode:env.BRIEFING_EXECUTION_MODE,triggerSource:'cloudflare',configProof:env.BRIEFING_CONFIG_PROOF});
+ const requestId=(Number.isSafeInteger(scheduledTime)?'energy_'+scheduledTime+'_':'')+nonce,timestamp=String(now()),body=canonical({requestId,releaseSha:env.BRIEFING_RELEASE_SHA,kind:'EXTRAS_V1',executionMode:env.BRIEFING_EXECUTION_MODE,triggerSource:'cloudflare',configProof:env.BRIEFING_CONFIG_PROOF});
  const controller=new AbortController(),deadlineAt=now()+timeoutMs,timer=setTimer(()=>controller.abort(),timeoutMs);let response;
  try{const signature=await raceAbort(signImpl({timestamp,requestId,method:'POST',path,body},env.BRIEFING_TRIGGER_SECRET),controller.signal);
   if(controller.signal.aborted||now()>=deadlineAt)throw error('timeout',true);
@@ -293,16 +293,17 @@ export function safeDeferredSteps(value){return Object.fromEntries(Object.entrie
 export default {
  scheduled(event,env,ctx){ctx.waitUntil((async()=>{
   if(![READINESS_CRON,MORNING_CRON].includes(event.cron))throw error('unsupported_cron',true);
+  const nonce=crypto.randomUUID(),requestRoot=Number.isSafeInteger(event.scheduledTime)?'energy_'+event.scheduledTime+'_'+nonce:nonce;
   const started=Date.now();let syncFinished=started,syncStatus=null,companionStatus=null,extrasStatus=null,analyticsStatus=null,analyticsDuration=0,companionDuration=0,extrasDuration=0;const deferredSteps={};
   try{
    // Both natural schedules perform canonical SYNC. Stage 6 still requires
    // its independent scope/mode and server-side morning-window admission.
-   const result=await invoke(env);syncStatus=result.status;return result;
+   const result=await invoke(env,{requestRoot});syncStatus=result.status;return result;
   }finally{
    syncFinished=Date.now();
    if(env.BRIEFING_COMPANION_ENABLED==='on'){
     let at=Date.now();try{const r=await invokeCompanion(env);companionStatus=200;deferredSteps.companion=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'companion_tick_failed',category:e.category??'unknown'}));}finally{companionDuration=Date.now()-at;}
-    at=Date.now();try{const r=await invokeExtras(env,{scheduledTime:syncStatus===200?event.scheduledTime:null});extrasStatus=200;deferredSteps.extras=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'extras_tick_failed',category:e.category??'unknown'}));}finally{extrasDuration=Date.now()-at;}
+    at=Date.now();try{const r=await invokeExtras(env,{scheduledTime:event.scheduledTime,nonce});extrasStatus=200;deferredSteps.extras=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'extras_tick_failed',category:e.category??'unknown'}));}finally{extrasDuration=Date.now()-at;}
    }
    if(syncStatus===200&&companionStatus===200&&analyticsScheduledAt(event.scheduledTime)){
     const at=Date.now();try{const r=await invokeAnalytics(env);analyticsStatus=200;deferredSteps.analytics=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'night_analytics_failed',category:e.category??'unknown'}));}finally{analyticsDuration=Date.now()-at;}

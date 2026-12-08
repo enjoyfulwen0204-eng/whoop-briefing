@@ -48,7 +48,7 @@ for(const locale of locales){
  test(`${locale}: accepted scheduled delivery uses the same 33/34 boundary`,async()=>{
   for(const value of [33,34]){
    const f=followFixture({at:'2026-11-03T07:10:00Z',gap:0});
-   const input={...f.input,locale,tick:f.input.now(),enrollment:{eligible:async()=>true,read:async()=>({timedEnergy:true})},
+   const input={...f.input,locale,tick:f.input.now(),syncReady:async()=>true,enrollment:{eligible:async()=>true,read:async()=>({timedEnergy:true})},
     getBody:async()=>({identityCurrent:async()=>true,inspect:async({healthDate})=>({calculation:calculation(value),identity:[1],wakeAt:'fixture',healthDate})})};
    const result=await extrasReports(input,{step:(_name,fn)=>fn(),predict:async()=>({status:'MODEL_UNQUALIFIED'})});
    assert.equal(result.timed_energy,'DELIVERED');assert.equal(f.sent.length,1);

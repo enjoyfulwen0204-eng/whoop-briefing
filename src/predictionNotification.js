@@ -1,13 +1,14 @@
 import {createExecutionBudget,currentExecutionBudget} from './executionBudget.js';
 import {ANALYTICS_WORK} from './config.js';
-import {localDate,localTime,addDays} from './time.js';
+import {localDate,addDays} from './time.js';
 import {loadDailyMetricsDetailed} from './dailyMetrics.js';
 import {trainEvaluateAndCompare,predict,persistPrediction,DEFAULT_FEATURES} from './prediction.js';
 import {maturityOf} from './predictionPipeline.js';
 import {reportRoom,reportIdentity,sendScheduledReport} from './scheduledReport.js';
 import {healthReminderTiming} from './healthReminderPolicy.js';
 import {capabilityStatusForField,isKnownUnavailable} from './capabilityMap.js';
-export const predictionDue=at=>localTime(at,'Asia/Taipei')>='21:10'&&localTime(at,'Asia/Taipei')<'21:25';
+import {predictionDue} from './timedEnergySchedule.js';
+export {predictionDue} from './timedEnergySchedule.js';
 export function evaluateEvening(rows,anchor,capabilityUnavailable=false){
  const run=trainEvaluateAndCompare(rows),verdict=maturityOf(run,{anchorDate:anchor,capabilityUnavailable});
  const features=rows.find(r=>r.health_date===anchor);

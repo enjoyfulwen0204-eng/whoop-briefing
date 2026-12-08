@@ -1,4 +1,5 @@
 import {requirePhase4Keys} from './phase4Keys.js';
+import {energyReceiptKey} from './timedEnergySync.js';
 import {userErrorClearReceiptKey} from './erasureCatalog.js';
 import {classifyExecutionRetirement,classifySubjectReceipt} from './executionRetirement.js';
 
@@ -10,13 +11,26 @@ export function executionReceiptOwners({keys,users,executions,receipts}){
  const byKey=new Map(receipts.map(r=>[r.receipt_key,r]));
  if(byKey.size!==receipts.length)fail('ERASURE_RECEIPT_AMBIGUOUS');
  const owners=new Map();
+ const generations=new Map();
+ for(const r of receipts){
+  if(!Number.isSafeInteger(r.generation)||r.generation<1)continue;
+  if(!generations.has(r.execution_id))generations.set(r.execution_id,new Set());
+  generations.get(r.execution_id).add(r.generation);
+ }
+ const own=(key,execution,id)=>{
+  const receipt=byKey.get(key);if(!receipt)return;
+  if(receipt.execution_id!==execution.execution_id||owners.has(key)&&owners.get(key)!==id)fail('ERASURE_RECEIPT_AMBIGUOUS');
+  owners.set(key,id);
+ };
  for(const user of users){
   if(typeof user.id!=='string'||!Number.isSafeInteger(user.lifecycle_generation)||user.lifecycle_generation<1||user.lifecycle_generation>10000)fail('ERASURE_GENERATION_UNPROVEN');
   for(let generation=1;generation<=user.lifecycle_generation;generation++)for(const execution of executions){
-   const key=userErrorClearReceiptKey(keys,execution,user.id,generation),receipt=byKey.get(key);
-   if(!receipt)continue;
-   if(receipt.execution_id!==execution.execution_id||owners.has(key)&&owners.get(key)!==user.id)fail('ERASURE_RECEIPT_AMBIGUOUS');
-   owners.set(key,user.id);
+   own(userErrorClearReceiptKey(keys,execution,user.id,generation),execution,user.id);
+  }
+  for(const execution of executions)if(/^(?:p4s1_)?energy_/.test(execution.execution_id)){
+   for(const generation of generations.get(execution.execution_id)??[]){
+    own(energyReceiptKey(keys,execution,user.id,generation),execution,user.id);
+   }
   }
  }
  return owners;

@@ -41,7 +41,7 @@ export const ERASURE_TABLES=Object.freeze({
 // are never silently erased by a v33 implementation. Unknown keys fail closed.
 export const ERASURE_KV_PREFIXES=Object.freeze({
  'canonical-profile-revision:v1:':'USER', 'settings:v1:':'USER', 'account-self:v1:':'USER',
- 'beta:v1:':'USER', 'family:v1:':'USER', 'body-energy:notification-control:':'USER',
+ 'timed-energy:sync:':'USER', 'beta:v1:':'USER', 'family:v1:':'USER', 'body-energy:notification-control:':'USER',
  'body-energy:alert-pointer:':'USER', 'body-low-discard:':'USER', 'association-check-v1:':'USER',
  'night-analysis:':'USER', 'morning-snapshot:':'USER', 'stage8-source-consent:':'USER',
  'stage8:sync-subject:':'USER', 'stage8:sync-progress:':'USER', 'stage8-owner-cursor:':'USER',

@@ -2,16 +2,10 @@ import {localDate,localTime} from './time.js';
 import {healthReminderTiming} from './healthReminderPolicy.js';
 import {reportRoom,reportIdentity,sendScheduledReport} from './scheduledReport.js';
 import {timedEnergyEnabled} from './bot/privateControls.js';
-import {predictionDue} from './predictionNotification.js';
+import {energySlot} from './timedEnergySchedule.js';
+export {energySlot} from './timedEnergySchedule.js';
 import {currentEnergyEmoji} from './currentEnergyEmoji.js';
 
-// The scheduled instant comes from the signed extras request, not its arrival.
-export function energySlot(tick,now,tz){
- if(!(tick instanceof Date)||!Number.isFinite(+tick)||+tick>+now||+now- +tick>=3600000)return null;
- const hhmm=localTime(tick,tz),day=localDate(tick,tz),hour=Number(hhmm.slice(0,2));
- if(![15,18,21].includes(hour)||!hhmm.endsWith(':10')||localDate(now,tz)!==day||localTime(now,tz).slice(0,2)!==hhmm.slice(0,2))return null;
- return {day,hour,overlap:hour===21&&predictionDue(tick)};
-}
 const finite=Number.isFinite;
 const valueOf=r=>['AVAILABLE','LIMITED'].includes(r?.calculation?.quality_state)&&finite(r.calculation.value)?r.calculation.value:null;
 export function renderTimedEnergy(locale,hour,current,wake,earlier){
@@ -41,6 +35,7 @@ export async function prepareTimedEnergy(input,slot){
  if(!slot)return {status:'NOT_DUE'};
  const verifyPrefs=async()=>Boolean(energySlot(tick,now(),user.timezone)&&await enrollment.eligible(user)&&await timedEnergyEnabled(enrollment,user.id));
  if(!enrollment||!await verifyPrefs())return {status:'DISABLED_OR_INELIGIBLE'};
+ if(!input.syncReady || !await input.syncReady())return {status:'MEMBER_SYNC_NOT_READY'};
  const timing=await healthReminderTiming(db,user.id,user.timezone,now());
  if(timing.quiet||timing.paused)return {status:'QUIET_OR_PAUSED'};
  const kind=slot.overlap?'prediction':'timed_energy_'+slot.hour;
@@ -56,7 +51,7 @@ export async function prepareTimedEnergy(input,slot){
  if(current===null||r.healthDate!==slot.day||!r.wakeAt)return {status:'BODY_'+(['NO_DATA','WARMING_UP','DEGRADED','UNAVAILABLE'].includes(r.calculation?.quality_state)?r.calculation.quality_state:'UNAVAILABLE')};
  const comparison=slot.hour===18?await compareWithAfternoon({inspect,tick,slot,timezone:user.timezone,current:r}):null;
  return {status:'READY',comparisonCode:comparison?.code,plan:{...input,kind,day:slot.day,identity,text:renderTimedEnergy(locale,slot.hour,current,r.calculation.drivers?.initial_charge,comparison?.value),
-  verify:async()=>await verifyPrefs()&&await body.identityCurrent(user.id,r.identity)}};
+  verify:async()=>await verifyPrefs()&&await input.syncReady()&&await body.identityCurrent(user.id,r.identity)}};
 }
 // Recalculate only when the original sources can still be authenticated at
 // 15:00. Later revisions must never stand in for the earlier measurement.

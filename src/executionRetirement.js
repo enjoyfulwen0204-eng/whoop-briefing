@@ -55,6 +55,7 @@ export const EXECUTION_READ_PATHS=Object.freeze({
  'bodyEnergySourceUnitAuthority.js':'only retained producer and exact source-unit receipt; preserve that entire authority closure',
  'bodyEnergyDerivedTime.js':'retained producer proof must be finalized success, except the current live owner',
  'bodyEnergyDrainAuthority.js':'requires FINALIZED_SUCCESS STAGE6_DRAIN and an unchanged signed grant; cannot accept unfinished execution',
+ 'timedEnergySync.js':'signed same-slot extras reads only its own recent SYNC and the exact member receipt; admission expires within one hour and cannot resume execution; member receipts have explicit erasure ownership',
  'phase4Repositories.js':'retained producers for requested user/generation; protected by the reference closure',
  'phase4Diagnostics.js':'retained producers and their sibling producers; protected by the reference closure',
  'stage8PostSync.js':'disabled in v33; even when enabled requires matching release/config, finalized SYNC and 15m handoff',

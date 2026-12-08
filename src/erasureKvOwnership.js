@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {requirePhase4Keys} from './phase4Keys.js';
+import {energyMemberKey} from './timedEnergySync.js';
 import {classifyErasureKey} from './erasureCatalog.js';
 import {addDays,localDate} from './time.js';
 
@@ -34,7 +35,7 @@ export function resolveErasureKv({keys,users,entries,claims=[],tokens=[],phases=
  for(const user of users){
   const id=user.id,life=user.lifecycle_generation;
   if(typeof id!=='string'||!Number.isSafeInteger(life)||life<1||life>10000)fail('ERASURE_GENERATION_UNPROVEN');
-  own('canonical-profile-revision:v1:'+sha(id),id);own('settings:v1:'+sha(id),id);
+  own(energyMemberKey(keys,id),id);own('canonical-profile-revision:v1:'+sha(id),id);own('settings:v1:'+sha(id),id);
   own('account-self:v1:'+keys.lookup(['account-self',id]),id);
   own('body-energy:notification-control:'+keys.lookup(['body-energy-control-v1',id]),id);
   own('body-energy:alert-pointer:'+keys.lookup(['body-energy-alert-pointer-v1',id]),id);

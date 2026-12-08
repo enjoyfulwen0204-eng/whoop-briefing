@@ -6,6 +6,7 @@ import {familyConfiguration,FAMILY_CLASSES} from './familySharingStore.js';
 import {onDemandBodyEnabled} from './onDemandBodyEnergy.js';
 import {runCompanionStep,withCompanionProgress,deferCompanionAtBoundary,CompanionBudgetDeferred} from './companionStep.js';
 import {extrasReports} from './timedEnergy.js';
+import {energyRequestTick,memberSyncReady} from './timedEnergySync.js';
 import {createBodyEnergyRuntime} from './bodyEnergyRuntime.js';
 import {notifyPrediction} from './predictionNotification.js';
 import {createTelegram} from './telegram.js';
@@ -74,7 +75,7 @@ async function runService({request,environment=process.env,db:providedDb,env:pro
   runtimeProfile:schemaTransitionRuntimeProfileFor({environment,keys})});
  const budget=createExecutionBudget({budgetMs,startedAtMs});let unfollow;
  let checked=0,failed=0;const userDurations=[];
- const tickMs=/^energy_(\d{13})_/.exec(request.requestId)?.[1],tick=tickMs?new Date(Number(tickMs)):null;
+ const tick=energyRequestTick(request.requestId);
  const energyEnabled=extras&&onDemandBodyEnabled(environment)&&Boolean(tick);
  let bodyPromise;
  const familyConfig=extras?familyConfiguration(environment):null;
@@ -127,7 +128,7 @@ async function runService({request,environment=process.env,db:providedDb,env:pro
      if(extras){
       const input={db,keys,user:{...user,reportChatId:chatId},telegram:createTelegram({botToken:env.telegramBotToken,chatId,db,locale:awaitLocale,dryRun:env.dryRun}),locale:awaitLocale,now};
       const step=(name,run)=>runCompanionStep({db,keys,userId:id,step:name,run});
-      const reports=energyEnabled?await extrasReports({...input,tick,enrollment:betaRuntime(db),getBody:()=>bodyPromise??=createBodyEnergyRuntime({db,keys,admission,environment,env,now}).then(r=>r.bodyEnergy)},
+      const reports=energyEnabled?await extrasReports({...input,tick,syncReady:()=>memberSyncReady({...input,request}),enrollment:betaRuntime(db),getBody:()=>bodyPromise??=createBodyEnergyRuntime({db,keys,admission,environment,env,now}).then(r=>r.bodyEnergy)},
        {step,predict:deps.notifyPrediction??notifyPrediction}):{prediction:(await step('prediction',()=> (deps.notifyPrediction??notifyPrediction)(input))).status};
       const followups=(deps.createMorningFollowups??createMorningFollowups)(input);
       const briefUpdate=await step('brief_update',()=>followups.briefUpdate());

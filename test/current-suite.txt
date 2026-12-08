@@ -75,6 +75,7 @@ test/e1b-job-current.test.js
 test/e1b-rehearsal-diagnostics.test.js
 test/e2-controls-current.test.js
 test/e2-energy-current.test.js
+test/timed-energy-member-sync.test.js
 test/e3-energy-current.test.js
 test/e3-selection-current.test.js
 test/e3-topics-current.test.js

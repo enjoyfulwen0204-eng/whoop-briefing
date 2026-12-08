@@ -7,7 +7,8 @@ import {continuationScope,scopeIncludesSync,scopeIncludesDrain} from './phase4Co
 import {SYNC_YIELD_RESERVE_MS} from './syncContinuation.js';
 import { loadEnv } from './config.js';
 import { createDb } from './db.js';
-import { runBriefing } from './index.js';
+import { runBriefing, runForUser } from './index.js';
+import {withEnergyMemberSync} from './timedEnergySync.js';
 import {schemaTransitionRuntimeProfileFor,assertSchemaTransitionProfile,SCHEMA_TRANSITION_PROFILE} from './schemaTransitionProfile.js';
 import { publicBetaConfiguration, publicBetaKeys } from './publicBetaConfig.js';
 import { authorizePublicBetaRuntime, createPublicBetaRuntime } from './publicBeta.js';
@@ -177,6 +178,7 @@ async function runExecutionPhaseImpl({request,body=JSON.stringify(request),now,e
        if(request.phase==='SYNC') {
          log.info('sync_start',{source:request.triggerSource,release_sha:releaseSha,phase:'SYNC'});
          const summary=await traceExecutionOperation('PHASE_WORK',()=>(deps.runBriefing??runBriefing)({now,triggerSource:request.triggerSource,deps:{...deps,db,env,
+           runUser:environment.BODY_ENERGY_ON_DEMAND==='on'?withEnergyMemberSync({request,keys,runUser:deps.runUser??runForUser}):deps.runUser,
            runtimeAdmission:admission,phase4AuthorityKeys:keys,stage8SyncUserIds:postSyncSubjects(environment),executionBudget:budget,keepConnectionOpen:true,phase4Stage6:undefined,betaPresentation:undefined}}));
          budget.assert();
          if(summary.coordinationPending)executionContext.coordinationPending=true;

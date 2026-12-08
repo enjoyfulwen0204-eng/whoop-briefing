@@ -168,13 +168,14 @@ async function runExecutionPhaseImpl({request,body=JSON.stringify(request),now,e
     }catch(error){if(error?.code!=='BETA_PILOT_DENIED')throw error;pilotDenied=true;}
    }
    if(!claim.workCommitted)await db.withRuntimeFence(fence,()=>budget.run(()=>recordPhaseEvent(db,{phase:request.phase,releaseSha,source:request.triggerSource,event:'start',outcome:'PENDING',identity:claim.identity,executionSeq:claim.executionSeq})));
-   if(request.phase==='SYNC'&&request.triggerSource==='cloudflare'&&!isSyncContinuationRequest(request)&&!claim.workCommitted&&environment.STAGE7_AUTOMATIC==='on'){
-     const {recoverScheduledJournalCorrections}=await import('./scheduledJournalRecovery.js');
+   if(request.phase==='SYNC'&&request.triggerSource==='cloudflare'&&claim.generation===1&&!claim.workCommitted&&environment.STAGE7_AUTOMATIC==='on'){
+     const {claimedJournalRecoveryTick,recoverScheduledJournalCorrections}=await import('./scheduledJournalRecovery.js');
+     const scheduledAt=claimedJournalRecoveryTick(claim,scopeIncludesSync(scope));
      // Leave time for the other members even when a journal transaction stalls.
      const recoveryBudget=createExecutionBudget({budgetMs:12_000,signal:budget.signal,localAuthority});
      try{
-       await db.withRuntimeFence(async client=>{await fence(client);recoveryBudget.assert();},()=>recoveryBudget.run(()=>recoverScheduledJournalCorrections({
-         db,keys,env,environment,admission,now:presentationClock,scheduledAt:now,
+       if(scheduledAt)await db.withRuntimeFence(async client=>{await fence(client);recoveryBudget.assert();},()=>recoveryBudget.run(()=>recoverScheduledJournalCorrections({
+         db,keys,env,environment,admission,now:presentationClock,scheduledAt,
        })));
      }catch{
        await fence();

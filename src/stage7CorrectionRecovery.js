@@ -12,7 +12,7 @@ const LEASE_MS = 240_000;
 function report(status, failures, step) {
   try { console.info(JSON.stringify({event:'journal_correction_recovery',status,failures,...(failureSteps.has(step)?{step}:{})})); } catch { /* telemetry only */ }
 }
-function slotTime(now) {
+export function journalCronSlot(now) {
   const date=new Date(now);
   const minute=date.getUTCMinutes();
   if(date.getUTCHours()<4) date.setUTCMinutes(minute-minute%10,0,0);
@@ -126,7 +126,7 @@ export function createStage7CorrectionRecovery({core,stores,companion,completeFa
       const previous=/^JOURNAL_RETRACTION_T2_([0-3])$/.exec(current.last_error_code);
       const failures=Number(previous?.[1]??0);
       if(failures>=MAX_FAILURES)return {status:'RETRY_STOPPED'};
-      if(previous&&slotTime(current.updated_at)>=slot)return {status:'RETRY_LATER'};
+      if(previous&&journalCronSlot(current.updated_at)>=slot)return {status:'RETRY_LATER'};
       return {purgeId:current.purge_id,failures};
     });
     if(result.status)return result;
@@ -165,7 +165,7 @@ export function createStage7CorrectionRecovery({core,stores,companion,completeFa
   }
 
   return async function recover(actor,scheduledAt=core.now(),expectedPurgeId) {
-    const slot=slotTime(scheduledAt);
+    const slot=journalCronSlot(scheduledAt);
     if(!Number.isFinite(slot)) throw Error('STAGE7_INVALID_RECOVERY_SLOT');
     const work=await transaction(()=>reserve(actor,slot,expectedPurgeId));
     if(work.status) {

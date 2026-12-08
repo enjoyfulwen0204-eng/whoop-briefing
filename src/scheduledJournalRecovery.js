@@ -1,4 +1,23 @@
+import {energyRequestTick} from './timedEnergySync.js';
+import {journalCronSlot} from './stage7CorrectionRecovery.js';
 import {createStage7Runtime,stage7Configuration} from './stage7Runtime.js';
+
+// The signed Worker body names the original cron slot. Its continuation prefix
+// selects a protocol; first ownership and the durable creation time identify a
+// new dispatch. A replay/takeover cannot acquire recovery for a later slot.
+export function claimedJournalRecoveryTick(claim,syncContinuationEnabled){
+  const request=claim.request;
+  if(claim.generation!==1||claim.workCommitted||request?.phase!=='SYNC'||request.triggerSource!=='cloudflare'
+    ||request.requestId!==claim.executionId||!request.requestId.endsWith('_sync')
+    ||request.requestId.startsWith('p4s1_')!==syncContinuationEnabled)return null;
+  const root=request.requestId.slice(0,-5).replace(/^p4s1_/,'');
+  const tick=energyRequestTick(root);
+  if(!tick||+tick>claim.startedAt+5000)return null;
+  // Cloudflare can report seconds/milliseconds within the scheduled minute.
+  // Compare its actual minute to the expected cron, not just to the hour.
+  const minute=Math.floor(+tick/60000)*60000;
+  return minute===journalCronSlot(Math.max(claim.startedAt,+tick))?tick:null;
+}
 
 // Called after authenticating and claiming a natural SYNC and before its
 // durable work starts. The journal ledger owns its independent transactions.

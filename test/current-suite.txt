@@ -65,6 +65,8 @@ test/companion-progress-current.test.js
 
 test/morning-snapshot-current.test.js
 test/coach-scope-lifetime.test.js
+test/receiver-context-isolation.test.js
+test/receiver-timer-refresh.test.mjs
 
 test/registration-current.test.js
 

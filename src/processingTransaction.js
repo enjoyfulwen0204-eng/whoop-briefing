@@ -1,7 +1,6 @@
 import {consumeOwnedCommitGuardFailure} from './commitSubmissionGuard.js';
-import {registerReceiverScopes,shareReceiverScopes} from './receiverScopeLifetime.js';
+import {createReceiverScope,shareReceiverScopes} from './receiverScopeLifetime.js';
 import {traceExecutionOperation,countExecutionTelemetry} from './executionTelemetry.js';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { currentExecutionBudget,ExecutionBudgetError } from './executionBudget.js';
 import {prepareExecutionReceipt,appendPreparedExecutionReceipt,withExecutionReceiptTransaction,currentDurableExecution,currentExecutionReceiptTransactionMarker,CommitIndeterminateError,requireSettledOperation,readWorkStep,databaseNowMs} from './phase4ExecutionContext.js';
 import {inRuntimeMetadata} from './runtimeMetadataContext.js';
@@ -99,12 +98,11 @@ async function retryContention(call,{afterBusy,deadlineAt=Date.now()+15000}={}) 
 /** All stores share this executor, so a processing transaction includes every
  * database side effect, even writes hidden behind a store/helper function. */
 export function processingTransactions(base,{privateRuntime=false}={}) {
-  const scope = new AsyncLocalStorage();
-  const readScope=new AsyncLocalStorage(),activeReadMemos=new Set();
+  const scope = createReceiverScope(base);
+  const readScope=createReceiverScope(base),activeReadMemos=new Set();
   const invalidateReadMemos=()=>{for(const memo of activeReadMemos)memo.close();};
-  const readOnlyWork=new AsyncLocalStorage(),preparationScope=new AsyncLocalStorage();
-  const fenceScope = new AsyncLocalStorage(), checking = new AsyncLocalStorage();
-  registerReceiverScopes(base,scope,readScope,readOnlyWork,preparationScope,fenceScope,checking);
+  const readOnlyWork=createReceiverScope(base),preparationScope=createReceiverScope(base);
+  const fenceScope = createReceiverScope(base), checking = createReceiverScope(base);
   const fences = () => checking.getStore() ? [] : (fenceScope.getStore() ?? []);
   async function runChecks(checks,client){
     const fn=value=>typeof value==='function'?value:value.check;

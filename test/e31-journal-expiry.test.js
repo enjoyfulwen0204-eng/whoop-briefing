@@ -10,6 +10,8 @@ import {createTelegramApi} from '../src/bot/api.js';
 
 const start=Date.parse('2026-09-19T00:00:00.000Z');
 const hour=3600000;
+const minute=60000;
+const expiry=50*minute;
 async function fixture(t,options={}){
   let elapsed=0;
   const f=await batchFixture(t,{ready:true,targetVersion:33,...options,now:()=>new Date(start+elapsed)});
@@ -28,7 +30,7 @@ async function stageAcceptedYes(f){
 
 test('expiry first recovers a durably accepted answer to the focused question',async t=>{
   const f=await fixture(t);
-  await stageAcceptedYes(f);f.at(3*hour);
+  await stageAcceptedYes(f);f.at(expiry);
   assert.deepEqual(await f.sweep(async()=>{}),{closed:1,deleted:1,failed:0});
   const facts=await activeFacts(f);
   assert.equal(facts.length,1);assert.equal(facts[0].answer_polarity,'YES');
@@ -40,7 +42,7 @@ test('an obsolete staged answer cannot stall expiry after another question gaine
   const diagnostics=JSON.parse(root.diagnostics_json);
   diagnostics.dailyBatch.focus=diagnostics.dailyBatch.ids[1];
   await f.companion.interactions.update(f.actor,root,{diagnostics_json:JSON.stringify(diagnostics)});
-  f.at(3*hour);
+  f.at(expiry);
   assert.deepEqual(await f.sweep(async()=>{}),{closed:1,deleted:1,failed:0});
   const expired=await f.companion.interactions.read('a',row.interaction_id);
   assert.equal(JSON.parse(expired.diagnostics_json).unanswered,true);assert.equal(expired.selected_choice,null);
@@ -56,7 +58,7 @@ test('withdrawing an answer independently leaves the tombstone untouched and exp
   const tombstone=async()=>(await f.db.raw.execute({sql:`SELECT content_state,state,revision FROM quick_action_interactions
     WHERE user_id='a' AND interaction_id=?`,args:[childId]})).rows[0];
   const before=await tombstone();assert.equal(before.content_state,'REDACTED');
-  f.at(3*hour);
+  f.at(expiry);
   assert.deepEqual(await f.sweep(async authority=>{
     assert.equal(authority.messageId,f.first.editMessageId);assert(await f.gate.authorizeDelete(authority));
   }),{closed:1,deleted:1,failed:0});
@@ -64,7 +66,7 @@ test('withdrawing an answer independently leaves the tombstone untouched and exp
   assert.equal((await activeFacts(f)).length,0);assert.equal((await f.readRoot()).state,'EXPIRED');
 });
 
-test('three hours start at confirmed delivery, even for an existing 48-hour card; preserve accepted and unknown answers',async t=>{
+test('fifty minutes start at confirmed delivery, even for an existing 48-hour card; preserve accepted and unknown answers',async t=>{
   const f=await fixture(t,{dispatch:false});
   f.at(hour);
   assert.equal((await f.dispatcher.dispatch({...f.input,deliveryId:f.prepared.deliveryId})).status,'DELIVERED');
@@ -72,8 +74,9 @@ test('three hours start at confirmed delivery, even for an existing 48-hour card
   card=await f.tap(card,'No');
   const before=await activeFacts(f);
   assert.equal(before.length,1);
-  f.at(4*hour-1);assert.deepEqual(await f.sweep(never),{closed:0,deleted:0,failed:0});
-  f.at(4*hour);
+  f.at(hour+49*minute);assert.deepEqual(await f.sweep(never),{closed:0,deleted:0,failed:0});
+  f.at(hour+expiry-1);assert.deepEqual(await f.sweep(never),{closed:0,deleted:0,failed:0});
+  f.at(hour+expiry);
   const result=await f.sweep(async authority=>{
     assert.equal(authority.messageId,card.editMessageId);
     assert.equal(await f.gate.authorizeDelete(authority),true);
@@ -128,7 +131,7 @@ test('skip today before and after expiry cannot strand or reopen the delivered c
   const f=await fixture(t);
   await f.tap(await f.command(),'Skip today');
   assert.equal((await f.readRoot()).state,'SKIPPED');
-  f.at(3*hour);
+  f.at(expiry);
   assert.deepEqual(await f.sweep(async()=>{}),{closed:1,deleted:1,failed:0});
   const expired=await f.readRoot();
   await f.tap(await f.command(),'Skip today');
@@ -141,7 +144,7 @@ test('an answer awaiting optional caffeine detail remains a YES with no guessed 
   const detail=await f.tap(f.first,'Yes');
   assert.match(detail.text,/last caffeine intake/);
   const original=(await activeFacts(f))[0];
-  f.at(3*hour);
+  f.at(expiry);
   assert.deepEqual(await f.sweep(async()=>{}),{closed:1,deleted:1,failed:0});
   const [after]=await activeFacts(f);
   assert.equal(after.logical_fact_id,original.logical_fact_id);
@@ -149,12 +152,12 @@ test('an answer awaiting optional caffeine detail remains a YES with no guessed 
 });
 
 test('a READY to READY reenrollment change fences deletion of the previous enrollment’s message',async t=>{
-  const f=await fixture(t);f.at(3*hour);
+  const f=await fixture(t);f.at(expiry);
   let fenced=false;
   const run=await f.sweep(async authority=>{
     assert.equal(await f.gate.authorizeDelete(authority),true);
-    await f.db.setOnboardingState('a','SYNCING',{now:new Date(start+3*hour+1000)});
-    await f.db.setOnboardingState('a','READY',{now:new Date(start+3*hour+2000)});
+    await f.db.setOnboardingState('a','SYNCING',{now:new Date(start+expiry+1000)});
+    await f.db.setOnboardingState('a','READY',{now:new Date(start+expiry+2000)});
     await assert.rejects(()=>f.gate.authorizeDelete(authority),/STAGE7_ENROLLMENT_FENCED/);
     fenced=true;throw Error('synthetic fenced');
   });
@@ -162,7 +165,7 @@ test('a READY to READY reenrollment change fences deletion of the previous enrol
 });
 
 test('two independent receivers share a deletion lease; after a lost response the same message can be reconciled',async t=>{
-  const f=await fixture(t);f.at(3*hour);
+  const f=await fixture(t);f.at(expiry);
   const restarted=await f.restart();
   const other=createStage7DailyExpiry({core:restarted.core,db:f.db,companion:await createStage7Development({...restarted,db:f.db})});
   let first,release,enter;
@@ -197,4 +200,37 @@ test('a previous Stage 4 slot stops occupying the journal lane at its own deadli
     lifecycle_generation=1,auth_generation=1`,args:[f.core.timestamp(),f.core.timestamp()]});
   assert.equal(await activeQuestionLane(f.core,'a'),true);
   f.at(hour);assert.equal(await activeQuestionLane(f.core,'a'),false);
+});
+
+test('the first due sweep follows the ten-minute morning cadence and the hourly afternoon cadence',async t=>{
+  for(const [name,delivery,slots] of [
+    ['morning',1*minute,[10,20,30,40,50,60]],
+    ['afternoon',5*hour+15*minute,[6*60+10]],
+  ]){
+    await t.test(name,async child=>{
+      const f=await fixture(child,{dispatch:false});
+      f.at(delivery);
+      assert.equal((await f.dispatcher.dispatch({...f.input,deliveryId:f.prepared.deliveryId})).status,'DELIVERED');
+      const seen=[];
+      for(const slot of slots){
+        f.at(slot*minute);
+        const result=await f.sweep(async()=>seen.push(slot));
+        const due=slot*minute-delivery>=expiry;
+        assert.deepEqual(result,due?{closed:1,deleted:1,failed:0}:{closed:0,deleted:0,failed:0});
+      }
+      assert.deepEqual(seen,[slots.at(-1)]);
+    });
+  }
+});
+
+test('unfinished card and preferences explain the one-hour cleanup in all three locales',async t=>{
+  for(const [locale,pattern] of [['zh-TW',/約 1 小時/],['en',/about 1 hour/],['vi',/khoảng 1 giờ/]]){
+    await t.test(locale,async child=>{
+      const f=await fixture(child,{locale});
+      assert.match(f.first.text,pattern);
+      const prefs=await f.companion.preferences(f.actor);
+      const {journalCard}=await import('../src/stage7Cards.js');
+      assert.match(journalCard({kind:'PREFERENCES'},{locale,preferences:prefs}).text,pattern);
+    });
+  }
 });

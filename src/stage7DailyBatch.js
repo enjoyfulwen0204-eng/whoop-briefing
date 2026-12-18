@@ -98,7 +98,7 @@ export function createStage7DailyBatch({core,db,stores,interactions}){
   };
   if(active){
    const card=await interactions.render(actor,active);addRef(active);
-   body=`${children.indexOf(active)+1}/${children.length}\n${card.text}`;
+   body=`${children.indexOf(active)+1}/${children.length}\n${card.text}\n\n${c.dailyExpiry}`;
    const last=children.find(child=>child.interaction_id===batch.last);
    if(last&&last!==active&&complete(last)){
     const answer=last.state==='NOT_SURE'?c.unsure:last.state==='SKIPPED'?c.skip:last.selected_choice==='YES'?c.yes:c.no;

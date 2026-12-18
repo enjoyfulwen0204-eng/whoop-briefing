@@ -7,7 +7,7 @@ export function journalCard(row,{locale,displayName=null,preferences=null}={}){
  const button=(label,action)=>({label,action});
  let text;
  if(row.kind==='PREFERENCES'){
-  text=`${c.preferences}\n${c.daily}: ${preferences.daily_enabled?c.enabled:c.disabled}\n${c.weekly}: ${preferences.weekly_enabled?c.enabled:c.disabled}`;
+  text=`${c.preferences}\n${c.daily}: ${preferences.daily_enabled?c.enabled:c.disabled}\n${c.dailyExpiry}\n${c.weekly}: ${preferences.weekly_enabled?c.enabled:c.disabled}`;
   const selected=JSON.parse(preferences.topics_json??'[]'),excluded=JSON.parse(preferences.excluded_topics_json??'[]');
   TOPICS.forEach((topic,i)=>buttons.push([button(toggle(`${TOPIC_ICONS[topic]} ${c.topics[i]}`,selected.includes(topic)),`prefs:topic:${topic}:${selected.includes(topic)?0:1}:${preferences.revision}`),button(toggle(`🚫 ${c.ignore}`,excluded.includes(topic)),`prefs:exclude:${topic}:${excluded.includes(topic)?0:1}:${preferences.revision}`)]));
   buttons.push([button(toggle(c.daily,preferences.daily_enabled),`prefs:daily:${preferences.daily_enabled?0:1}:${preferences.revision}`)]);

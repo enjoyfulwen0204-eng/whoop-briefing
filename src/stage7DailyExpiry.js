@@ -4,8 +4,7 @@ import {assertStage7Enrollment} from './stage7Enrollment.js';
 import {deleteFailureReason} from './telegramDeleteDiagnostics.js';
 import {log} from './logger.js';
 
-const HOUR = 60 * 60 * 1000;
-export const DAILY_CARD_TTL_MS = 3 * HOUR;
+export const DAILY_CARD_TTL_MS = 50 * 60 * 1000;
 const CLAIM_MS = 2 * 60 * 1000;
 export const STAGE7_CLOSED_CALLBACK = Symbol('closed daily journal callback');
 

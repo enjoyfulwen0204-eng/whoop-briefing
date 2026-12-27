@@ -1,3 +1,4 @@
+import {readyRender} from './render-health-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker,{READINESS_CRON} from '../cloudflare/briefing-scheduler/worker.js';
@@ -77,7 +78,8 @@ test('a natural tick with one failed SYNC still delivers scheduled energy exactl
     runExtras:async({request})=>{extrasRequest=request;outcomes=await f.extras(request);return success(request);},
   });
   t.mock.method(globalThis,'fetch',async(url,options)=>{
-    const path=new URL(url).pathname,request=JSON.parse(options.body);
+    const path=new URL(url).pathname;if(path==='/health')return readyRender();
+    const request=JSON.parse(options.body);
     calls.push({path,id:request.requestId});
     const http={url:path,method:options.method,headers:Object.fromEntries(new Headers(options.headers))};
     if(path==='/internal/briefing/extras'){

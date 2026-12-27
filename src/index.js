@@ -81,8 +81,9 @@ const unsafeReportStatuses = new Set(['telegram_failed', 'delivery_ambiguous', '
 export function reportFailureForTick(daily, weekly) {
   const dailyUnsafe = unsafeReportStatuses.has(daily?.status);
   const weeklyUnsafe = unsafeReportStatuses.has(weekly?.status);
-  const knownAmbiguity = daily?.status === 'delivery_ambiguous' && daily.newAmbiguity === false;
-  return {unsafe: dailyUnsafe || weeklyUnsafe, failed: (dailyUnsafe && !knownAmbiguity) || weeklyUnsafe};
+  const knownDailyAmbiguity = daily?.status === 'delivery_ambiguous' && daily.newAmbiguity === false;
+  const knownWeeklyAmbiguity = weekly?.status === 'delivery_ambiguous' && weekly.newAmbiguity === false;
+  return {unsafe: dailyUnsafe || weeklyUnsafe, failed: (dailyUnsafe && !knownDailyAmbiguity) || (weeklyUnsafe && !knownWeeklyAmbiguity)};
 }
 
 /**

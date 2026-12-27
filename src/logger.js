@@ -15,6 +15,7 @@ const SECRET_ENV_VALUES = () =>
     process.env.OPENROUTER_API_KEY,
     process.env.TELEGRAM_BOT_TOKEN,
     process.env.TURSO_AUTH_TOKEN,
+    process.env.WHOOP_RELEASE_ATTESTATION_KEY,
   ].filter((v) => typeof v === 'string' && v.length >= 8);
 
 function redactString(s) {
@@ -50,9 +51,13 @@ const COUNT_FIELDS=new Set(['attempt','attempts','count','question_count','close
   'status_code','http_status','retry_after_ms','bytes','tokens','input_tokens','output_tokens',
   'query_count','work_receipts','jobs_considered','items_attempted','items_processed','jobs_completed','jobs_failed','remaining_jobs','users','ok','failed','skipped',
   'metadata_query_count','runtime_readmissions','completed_operations','failed_operations','max_duration_ms','operation_sequence','operation_count','remaining_ms','outstanding_operations','dropped_events','db_http_requests','whoop_requests','model_requests','telegram_requests','retry_count',
-  'timed_out','cancelled','throttled','scope_missing','estimated_micro_usd','budget_micro_usd']);
+  'timed_out','cancelled','throttled','scope_missing','estimated_micro_usd','budget_micro_usd',
+  'startup_import_ms','startup_admission_ms','startup_setup_ms']);
 const ENUM_FIELDS=new Set(['operation','status','state','result','reason','code','error_code','quality','level','class','resource','resource_type','mode','source','provider','outcome','phase','stop_reason']);
 const SAFE_ENUMS=new Set([...deleteReasons,'OK','PHASE_ADMISSION','PHASE_CLAIM','PHASE_WORK','PHASE_SETTLEMENT','WEBHOOK_DRAIN','ONBOARDING','USER_RUN','USER_MAINTENANCE',
+  'REPORT_SEND','JOURNAL_SEND','FAMILY_SEND','WEBHOOK_REPLY','TELEGRAM_SEND','FAILED_DEFINITE',
+  'ECONNRESET','ECONNREFUSED','ENOTFOUND','ETIMEDOUT','EAI_AGAIN','EPIPE','ABORT_ERR',
+  'UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET',
   'WHOOP_AUTH','DAILY_REPORT','WEEKLY_REPORT','WHOOP_SYNC','FAST_RECONCILIATION','PROACTIVE','ANALYSIS_INPUTS','PREDICTION','HEALTHSPAN','SYSTEM_MAINTENANCE','DB_QUERY','DB_METADATA','RUNTIME_READMISSION','DB_HTTP','WHOOP_HTTP','WHOOP_BODY','MODEL_HTTP','MODEL_BODY','TELEGRAM_HTTP','TELEGRAM_BODY',
   'ACTIVE','INACTIVE','PENDING','RUNNING','COMPLETED','FAILED','RETRY','READY','BLOCKED','UNAVAILABLE',
   'SHADOW','LIVE','DELIVERED','AMBIGUOUS','DELIVERY_STARTED','NOT_REQUIRED','ACTION_READY','REDACTED','PRESENT','COMPLETE',

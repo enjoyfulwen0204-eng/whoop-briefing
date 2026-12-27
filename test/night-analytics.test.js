@@ -1,3 +1,4 @@
+import {readyRender} from './render-health-fixture.js';
 import {PREDICTION_QUALITY_POLICY} from '../src/predictionPolicy.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {stage7Fixture} from './stage7Fixture.js';
@@ -109,10 +110,11 @@ test('scheduled Worker performs SYNC then companion then analytics only at three
  const env={BRIEFING_ENDPOINT_URL:'https://fixture.example/internal/briefing/run',BRIEFING_TRIGGER_SECRET:'x'.repeat(32),BRIEFING_RELEASE_SHA:req.releaseSha,BRIEFING_CONFIG_PROOF:req.configProof,BRIEFING_EXECUTION_MODE:'OFF',BRIEFING_COMPANION_ENABLED:'on'};
  try{for(const hour of [1,13,19,20,21,22]){
   const calls=[];globalThis.fetch=async(url,options)=>{
-   const path=new URL(url).pathname,request=JSON.parse(options.body);calls.push(path);
+   const path=new URL(url).pathname;calls.push(path);if(path==='/health')return readyRender();
+   const request=JSON.parse(options.body);
    return new Response(JSON.stringify(path.endsWith('/run')?{ok:true,phase:'SYNC',source:'cloudflare',syncComplete:true,drainAuthorized:false,result:{settlementState:'FINALIZED_SUCCESS'}}:{ok:true,kind:request.kind,releaseSha:req.releaseSha,source:'cloudflare',drainAuthorized:false,failed:0}),{status:200});
   };let work;worker.scheduled({cron:hour<4?MORNING_CRON:READINESS_CRON,scheduledTime:Date.UTC(2026,10,2,hour,10)},env,{waitUntil:p=>{work=p;}});await work;
-  assert.deepEqual(calls,['/internal/briefing/run','/internal/briefing/companion','/internal/briefing/extras',...([19,20,21].includes(hour)?['/internal/briefing/analytics']:[])]);
+  assert.deepEqual(calls,['/health','/internal/briefing/run','/internal/briefing/companion','/internal/briefing/extras',...([19,20,21].includes(hour)?['/internal/briefing/analytics']:[])]);
  }}finally{globalThis.fetch=previous;}
 });
 

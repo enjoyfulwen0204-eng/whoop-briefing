@@ -1,4 +1,5 @@
 import {registrationMode,registrationClosedReply} from '../registrationPolicy.js';
+import {telegramDeliveryTrace,traceTelegramReceipt} from '../telegramDeliveryTrace.js';
 import {assessUrgency,urgentReply} from './triage.js';
 import {emergencyKeywordHit} from './emergencyKeywords.js';
 import {privateShortcut} from './privateControls.js';
@@ -419,9 +420,10 @@ export function createUpdateProcessor({
       }
     }
 
+    const deliveryTrace=telegramDeliveryTrace('WEBHOOK_REPLY');
     let sendResult;
     try {
-      sendResult = await sendReply({...result,updateId});
+      sendResult = await sendReply({...result,updateId,deliveryTrace});
     } catch (err) {
       const cls = classifySendOutcome(err);
       if (cls === 'definite_failure') {
@@ -435,7 +437,7 @@ export function createUpdateProcessor({
         return { outcome: 'retry' };
       }
       if (typeof db.markDeliveryAmbiguous === 'function') {
-        await db.markDeliveryAmbiguous(updateId, { owner: attemptId, now: now() });
+        await traceTelegramReceipt(deliveryTrace,()=>db.markDeliveryAmbiguous(updateId, { owner: attemptId, now: now() }),'AMBIGUOUS');
       }
       log.error('telegram_delivery_ambiguous', { update_id: updateId, error: describeError(err) });
       return { outcome: 'ambiguous' };
@@ -450,13 +452,13 @@ export function createUpdateProcessor({
     }
 
     if (!validMessageId(sendResult?.messageId)) {
-      await db.markDeliveryAmbiguous?.(updateId,{owner:attemptId,now:now()});
+      if(db.markDeliveryAmbiguous)await traceTelegramReceipt(deliveryTrace,()=>db.markDeliveryAmbiguous(updateId,{owner:attemptId,now:now()}),'AMBIGUOUS');
       return {outcome:'ambiguous'};
     }
     if (typeof db.markDelivered === 'function') {
-      await db.markDelivered(updateId, {
+      await traceTelegramReceipt(deliveryTrace,()=>db.markDelivered(updateId, {
         owner: attemptId, messageId: sendResult?.messageId ?? null, now: now(),
-      });
+      }));
     }
     return { outcome: 'delivered' };
   }

@@ -1169,12 +1169,12 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
     telegramMessageId = null, status, detail = null,
   }, { retries = 3, throwOnError = true, observeAmbiguousAt = null } = {}) {
     const uid = requireUserId(userId, 'recordRun');
-    const dailyAmbiguity = reportType === 'daily' && status === 'AMBIGUOUS';
+    const scheduledAmbiguity = status === 'AMBIGUOUS' && (reportType === 'daily' || reportType === 'weekly');
     // Compare and insert in one write. A pre-upgrade evaluation may be the
     // only record of a failure already counted. Backfill its permanent marker.
     // A polling observer also rechecks the claim after any concurrent send.
     const values = '?, ?, ?, ?, ?, ?, ?, ?, ?, ?';
-    const write = dailyAmbiguity
+    const write = scheduledAmbiguity
       ? `SELECT ${values}
            WHERE NOT EXISTS (SELECT 1 FROM report_runs
              WHERE user_id=?1 AND report_type=?2 AND local_date=?3 AND status IN ('AMBIGUOUS','SENT'))
@@ -1195,13 +1195,13 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
       telegramMessageId, status, detail ? String(detail).slice(0, 500) : null,
       new Date().toISOString(),
     ];
-    if (dailyAmbiguity) args.push(observeAmbiguousAt);
+    if (scheduledAmbiguity) args.push(observeAmbiguousAt);
 
     let lastErr;
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
         const inserted=await insertReportRun(uid,sql,args);
-        if (dailyAmbiguity) {
+        if (scheduledAmbiguity) {
           if (!observeAmbiguousAt || inserted.rows.length) return Number(inserted.rows[0]?.new_ambiguity) === 1;
           // A no-op can also mean that the sender is still in flight, or
           // released its claim after a definite failure. Only suppress a tick
@@ -1217,7 +1217,7 @@ export function composeDb(baseClient, { phase4Keys,runtimeProfile,runtimeEpoch }
         }
         return inserted.rowsAffected===1;
       } catch (err) {
-        if (!dailyAmbiguity && isDuplicateSentError(err)) {
+        if (!scheduledAmbiguity && isDuplicateSentError(err)) {
           log.warn('record_run_duplicate', {
             user_id: uid, report_type: reportType, local_date: localDateKey, status,
           });

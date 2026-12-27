@@ -3,6 +3,7 @@ import {traceExecutionOperation,countExecutionTelemetry} from './executionTeleme
 import {validImmediateMessage,validApiSuccess} from './telegramAcknowledgment.js';
 import {transportAuthority} from './transportAuthority.js';
 import {abortableResponse,boundedBody} from './executionBudget.js';
+import {telegramDeliveryTrace} from './telegramDeliveryTrace.js';
 /**
  * Telegram 推送。
  *
@@ -56,7 +57,7 @@ export function createTelegram({
       throw new TelegramError('Telegram parent authority ended',{sendOutcome:SEND_OUTCOME.DEFINITE_FAILURE,sendStage:'pre_send'}); }
     finally {authority.close();}
   }
-  async function sendBound(text, { authorize, userId = null } = {}, authority) {
+  async function sendBound(text, { authorize, userId = null, deliveryTrace } = {}, authority) {
     // 共用同一個 clamp（format.js），不再各自實作一份
     const body = clamp(text);
     // 發送層的最後防線：clamp 若哪天壞了，寧可在這裡爆掉也不要送出超長訊息
@@ -84,10 +85,11 @@ export function createTelegram({
     // ★ H-04：一次送出有五個可以失敗的階段，而它們的**可重送性完全不同**。
     // 每一個階段都明確標記結果，絕不讓一個沒有分類的錯誤往上冒
     // （沒有分類的錯誤會被當成「確定失敗」而重送 → 使用者收到兩份晨報）。
+    const trace=deliveryTrace??telegramDeliveryTrace('TELEGRAM_SEND');
     let res;
     try {
       authority.assert();
-      res = await traceExecutionOperation('TELEGRAM_HTTP',()=>{authority.assert();countExecutionTelemetry('telegram_requests');return abortableResponse(fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      res = await traceExecutionOperation('TELEGRAM_HTTP',()=>{authority.assert();countExecutionTelemetry('telegram_requests');trace.step('request_start');return abortableResponse(fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -99,8 +101,10 @@ export function createTelegram({
         // 沒有逾時的請求會讓發送權的租約在等待中過期。
         signal: authority.signal,
       }),authority.signal);});
+      trace.step('response_headers',{status:res.status});
       authority.assert();
     } catch (err) {
+      trace.step('request_failed',{error:err});
       // 連線階段。只有「確定沒連上」才算確定失敗，其餘（逾時、連線被重置）
       // 都可能是請求已經送出去了。
       const code = err?.cause?.code ?? err?.code ?? err?.name ?? null;
@@ -118,8 +122,10 @@ export function createTelegram({
     let raw;
     try {
       raw = await traceExecutionOperation('TELEGRAM_BODY',()=>boundedBody(res,{signal:authority.signal,maxBytes:1024*1024}));
+      trace.step('response_body_read');
       authority.assert();
     } catch (err) {
+      trace.step('response_body_failed',{error:err});
       if (definiteReject) {
         throw new TelegramError(`Telegram ${res.status}（回應內容讀取失敗）`, {
           status: res.status,
@@ -137,6 +143,7 @@ export function createTelegram({
     }
 
     if (definiteReject) {
+      trace.step('response_rejected',{status:res.status});
       throw new TelegramError(`Telegram ${res.status}: ${raw.slice(0, 300)}`, {
         status: res.status,
         sendOutcome: SEND_OUTCOME.DEFINITE_FAILURE,
@@ -148,6 +155,7 @@ export function createTelegram({
     try {
       json = JSON.parse(raw);
     } catch {
+      trace.step('response_parse_failed');
       // 2xx 但內容看不懂（截斷）。可能已經投遞 → 不可以重送。
       throw new TelegramError('Telegram 回傳非 JSON（可能截斷）', {
         status: res.status,
@@ -155,9 +163,11 @@ export function createTelegram({
         sendStage: 'body_parse',
       });
     }
+    trace.step('response_parsed');
 
     // ok:false 是 Telegram 明確說「我沒收下」→ 可以安全重送。
     if (json?.ok === false) {
+      trace.step('response_rejected',{status:res.status});
       throw new TelegramError(`Telegram 回應 ok=false: ${JSON.stringify(json).slice(0, 300)}`, {
         status: res.status,
         sendOutcome: SEND_OUTCOME.DEFINITE_FAILURE,
@@ -169,6 +179,7 @@ export function createTelegram({
     // 既不能宣稱送達，也不能重送。
     const messageId = json?.result?.message_id;
     if (!validApiSuccess(json) || !validImmediateMessage(json.result,chatId)) {
+      trace.step('ack_invalid');
       throw new TelegramError('Telegram 回報成功但沒有 message_id（無法證明送達）', {
         status: res.status,
         sendOutcome: SEND_OUTCOME.AMBIGUOUS,
@@ -176,8 +187,9 @@ export function createTelegram({
       });
     }
 
-    try{authority.assert();}catch{throw new TelegramError('Telegram acknowledgment arrived after parent authority ended',{sendOutcome:SEND_OUTCOME.AMBIGUOUS,sendStage:'acknowledgment'});}
+    try{authority.assert();}catch{trace.step('ack_late');throw new TelegramError('Telegram acknowledgment arrived after parent authority ended',{sendOutcome:SEND_OUTCOME.AMBIGUOUS,sendStage:'acknowledgment'});}
 
+    trace.step('ack_valid');
     log.info('telegram_sent', { message_id: messageId, chars: body.length });
     return { messageId, dryRun: false };
   }

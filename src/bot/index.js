@@ -66,7 +66,7 @@ export function createSendReply({ db, api, menus=null }) {
    *   狀態標成終局，而不是留下「還沒送」去誘發未來重送。
    *   真正的送出失敗會**拋錯**，由呼叫端分類成確定失敗或模糊。
    */
-  return async function sendReply({ chatId, reply, userId, expectedLifecycleGeneration = null,updateId,beforeSend }) {
+  return async function sendReply({ chatId, reply, userId, expectedLifecycleGeneration = null,updateId,beforeSend,deliveryTrace }) {
     const presentation=menus?await menus.prepare(chatId,reply,userId):await presentPrivate(db,chatId,reply,userId);
     if (userId) {
       const current = await db.resolveUserByChatId(chatId);
@@ -98,7 +98,7 @@ export function createSendReply({ db, api, menus=null }) {
     if(userId&&updateId!==undefined&&(!db.assertTelegramReplySnapshot||!await db.assertTelegramReplySnapshot({userId,chatId,reply,updateId})))
       return {sent:false,messageId:null,reason:'health_snapshot_changed'};
     if(beforeSend&&!await beforeSend())return {sent:false,messageId:null,reason:'reply_authority_changed'};
-    const res = await api.sendMessage(chatId, presentation);
+    const res = await api.sendMessage(chatId, presentation,deliveryTrace);
     const messageId = res?.message_id;
     if(!validMessageId(messageId))throw Object.assign(Error('TELEGRAM_ACK_INVALID'),{sendOutcome:'ambiguous',sendStage:'success_shape'});
     return {

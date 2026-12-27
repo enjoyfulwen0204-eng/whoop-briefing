@@ -1,3 +1,4 @@
+import {readyRender} from './render-health-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker,{READINESS_CRON,MORNING_CRON,TIMEOUT_MS} from '../cloudflare/briefing-scheduler/worker.js';
@@ -16,24 +17,26 @@ const hour=3600000,env={BRIEFING_ENDPOINT_URL:'https://synthetic.invalid/interna
 for(const cron of [READINESS_CRON,MORNING_CRON])test(`${cron}: discovery then canonical SYNC then companion, with bounded timing log`,async t=>{
  const calls=[],logs=[];t.mock.method(console,'log',line=>logs.push(JSON.parse(line)));
  t.mock.method(globalThis,'fetch',async(url,options)=>{
-  const path=new URL(url).pathname,body=JSON.parse(options.body);calls.push(path);
+  const path=new URL(url).pathname;calls.push(path);
+  if(path==='/health'){assert.equal(options.method,'GET');return readyRender();}
+  const body=JSON.parse(options.body);
   assert.equal(options.method,'POST');assert.equal(options.redirect,'manual');
   if(path.endsWith('/continuation')){assert.equal(body.scope,'sync');return Response.json({ok:true,state:'NONE',requestBody:null});}
   if(path.endsWith('/run')){assert.equal(body.phase,'SYNC');assert.equal(body.executionMode,'OFF');return Response.json({ok:true,phase:'SYNC',source:'cloudflare',syncComplete:true,drainAuthorized:false,result:{settlementState:'FINALIZED_SUCCESS',outcome:'COMPLETE_SUCCESS',resumable:false}});}
   assert.ok(['/internal/briefing/companion','/internal/briefing/extras'].includes(path));return Response.json({ok:true,kind:body.kind,source:'cloudflare',releaseSha:env.BRIEFING_RELEASE_SHA,drainAuthorized:false,enabled:true});
  });
  let promise;worker.scheduled({cron},env,{waitUntil:p=>{promise=p;}});await promise;
- assert.deepEqual(calls,['/internal/briefing/continuation','/internal/briefing/run','/internal/briefing/companion','/internal/briefing/extras']);
+ assert.deepEqual(calls,['/health','/internal/briefing/continuation','/internal/briefing/run','/internal/briefing/companion','/internal/briefing/extras']);
  const summary=logs.find(x=>x.event==='scheduled_tick_completed');assert.equal(summary.sync_status,200);assert.equal(summary.companion_status,200);
  assert.ok(summary.sync_duration_ms>=0&&summary.sync_duration_ms<TIMEOUT_MS);assert.ok(summary.total_duration_ms>=summary.sync_duration_ms);
  assert.ok(!JSON.stringify(logs).includes(env.BRIEFING_TRIGGER_SECRET));
 });
 test('unknown cron rejects before all I/O; failed SYNC still gives companion its independent attempt',async t=>{
  let calls=0,promise;t.mock.method(console,'error',()=>{});t.mock.method(console,'log',()=>{});
- t.mock.method(globalThis,'fetch',async url=>{calls++;return new URL(url).pathname.endsWith('/companion')
+ t.mock.method(globalThis,'fetch',async url=>{calls++;const path=new URL(url).pathname;if(path==='/health')return readyRender();return path.endsWith('/companion')
   ?Response.json({ok:true,kind:'COMPANION_V1',source:'cloudflare',releaseSha:env.BRIEFING_RELEASE_SHA,drainAuthorized:false}):Response.json({ok:false},{status:401});});
  worker.scheduled({cron:'unsupported'},env,{waitUntil:p=>{promise=p;}});await assert.rejects(promise,/unsupported_cron/);assert.equal(calls,0);
- worker.scheduled({cron:READINESS_CRON},env,{waitUntil:p=>{promise=p;}});await assert.rejects(promise,/continuation_discovery_failed/);assert.equal(calls,3);
+ worker.scheduled({cron:READINESS_CRON},env,{waitUntil:p=>{promise=p;}});await assert.rejects(promise,/continuation_discovery_failed/);assert.equal(calls,4);
 });
 test('hourly drift: 59.5 minutes is due, 49 is throttled; unfinished backfill unchanged',()=>{
  const now=new Date('2026-11-02T10:10:00Z'),state=minutes=>({lastSuccessAt:new Date(now- minutes*60000).toISOString(),backfillComplete:true});

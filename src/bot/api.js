@@ -1,6 +1,7 @@
 import {transportAuthority} from '../transportAuthority.js';
 import {abortableResponse,boundedBody} from '../executionBudget.js';
 import {validImmediateMessage,validApiSuccess,validMessageId} from '../telegramAcknowledgment.js';
+import {telegramDeliveryTrace} from '../telegramDeliveryTrace.js';
 /**
  * Telegram Bot API client（long polling 用）。
  *
@@ -52,23 +53,26 @@ export function createTelegramApi({
 
   async function call(method,body={},options={}) {
     const authority=transportAuthority({timeoutMs:options.timeoutMs??requestTimeoutMs,signal:options.signal??signal,executionBudget:options.executionBudget??executionBudget});
-    try {authority.assert();return await callBound(method,body,authority);}
+    try {authority.assert();return await callBound(method,body,authority,options.deliveryTrace);}
     catch(error) {if(error instanceof TelegramApiError)throw error;
       throw new TelegramApiError('Telegram parent authority ended',{sendOutcome:SEND_OUTCOME.DEFINITE_FAILURE,sendStage:'pre_send'});}
     finally {authority.close();}
   }
-  async function callBound(method,body,authority) {
+  async function callBound(method,body,authority,trace) {
     let res;
     try {
       authority.assert();
+      trace?.step('request_start');
       res = await abortableResponse(fetchImpl(`${base}/${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: authority.signal,
       }),authority.signal);
+      trace?.step('response_headers',{status:res.status});
       authority.assert();
     } catch (err) {
+      trace?.step('request_failed',{error:err});
       // 網路層失敗（含 long poll 逾時）。這是常態，不是故障。
       throw new TelegramApiError(`Telegram 連線失敗：${err?.message ?? err}`, {
         isNetwork: true, cause: err,
@@ -87,8 +91,10 @@ export function createTelegramApi({
     let raw;
     try {
       raw = await boundedBody(res,{signal:authority.signal,maxBytes:1024*1024});
+      trace?.step('response_body_read');
       authority.assert();
     } catch (err) {
+      trace?.step('response_body_failed',{error:err});
       if (definiteReject) {
         // 狀態碼就足以證明它沒收下，body 是什麼不重要。
         throw new TelegramApiError(`Telegram ${res.status}（回應內容讀取失敗）`, {
@@ -113,8 +119,10 @@ export function createTelegramApi({
     try {
       json = raw ? JSON.parse(raw) : null;
     } catch { parseFailed = true; }
+    trace?.step(parseFailed||!raw?'response_parse_failed':'response_parsed');
 
     if (definiteReject || json?.ok === false) {
+      trace?.step('response_rejected',{status:res.status});
       // 429 會帶 parameters.retry_after（秒）
       const retryAfter = Number(json?.parameters?.retry_after);
       const deleteReason = method === 'deleteMessage'
@@ -143,7 +151,7 @@ export function createTelegramApi({
       });
     }
 
-    try{authority.assert();}catch{throw new TelegramApiError('Telegram acknowledgment arrived after parent authority ended',{sendOutcome:SEND_OUTCOME.AMBIGUOUS,sendStage:'acknowledgment'});}
+    try{authority.assert();}catch{trace?.step('ack_late');throw new TelegramApiError('Telegram acknowledgment arrived after parent authority ended',{sendOutcome:SEND_OUTCOME.AMBIGUOUS,sendStage:'acknowledgment'});}
     return json?.result;
   }
 
@@ -182,7 +190,7 @@ export function createTelegramApi({
       if (deleted !== true) throw new TelegramApiError('TELEGRAM_DELETE_ACK_INVALID');
       return true;
     },
-    sendMessage: async (chatId, reply) => {
+    sendMessage: async (chatId, reply, deliveryTrace=telegramDeliveryTrace('TELEGRAM_SEND')) => {
       const text=typeof reply==='string'?reply:reply?.text;
       if(typeof text!=='string'||!text)throw new TelegramApiError('TELEGRAM_REPLY_INVALID',{sendOutcome:SEND_OUTCOME.DEFINITE_FAILURE,sendStage:'preflight'});
       const editId=typeof reply==='object'?reply.editMessageId:null;
@@ -193,14 +201,16 @@ export function createTelegramApi({
         text,
         disable_web_page_preview: true,
         ...(typeof reply==='object'&&reply.replyMarkup?{reply_markup:reply.replyMarkup}:{}),
-      }, { timeoutMs: 30_000 });
+      }, { timeoutMs: 30_000,deliveryTrace });
       const messageId = result?.message_id;
       if (!validImmediateMessage(result,chatId)) {
+        deliveryTrace.step('ack_invalid');
         throw new TelegramApiError('Telegram 回報成功但沒有 message_id（無法證明送達）', {
           sendOutcome: SEND_OUTCOME.AMBIGUOUS,
           sendStage: 'success_shape',
         });
       }
+      deliveryTrace.step('ack_valid');
       return result;
     },
 

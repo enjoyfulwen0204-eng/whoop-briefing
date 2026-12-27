@@ -7,6 +7,9 @@ export const MAX_SYNC_CONTINUATION_SEGMENTS=3;
 export const MAX_ATTEMPTS=2;
 export const TIMEOUT_MS=180_000;
 export const DRAIN_TIMEOUT_MS=100_000;
+export const WAKE_TIMEOUT_MS=90_000;
+const WAKE_ATTEMPT_MS=18_000,WAKE_RETRY_MS=2_000;
+const COMPANION_HTTP_MS=55_000,EXTRAS_HTTP_MS=55_000,ANALYTICS_HTTP_MS=100_000;
 export const MAX_RESPONSE_BYTES=16*1024;
 export const MAX_CONFIGURED_WINDOW_MS=MAX_ATTEMPTS*(TIMEOUT_MS+DRAIN_TIMEOUT_MS)+1000;
 export const REDIRECT_MODE='manual';
@@ -45,6 +48,36 @@ export async function readResponseBody(response,{controller,maxBytes=MAX_RESPONS
   if(!done){controller.abort();try{void reader.cancel().catch(()=>{});}catch{}}
   try{reader.releaseLock();}catch{}
  }
+}
+async function waitForRender(env,wake,{fetchImpl=fetch,now=Date.now,sleep=delay,setTimer=setTimeout,clearTimer=clearTimeout,deadlineAt}){
+ const endpoint=new URL(env.BRIEFING_ENDPOINT_URL);
+ if(endpoint.protocol!=='https:'||endpoint.pathname!==PATH||endpoint.search||endpoint.hash||endpoint.username||endpoint.password
+   ||/replace|placeholder/i.test(endpoint.hostname))throw error('configuration',true);
+ const health=new URL('/health',endpoint);
+ while(now()<deadlineAt){
+  wake.attempts++;
+  const controller=new AbortController(),attemptEnd=Math.min(deadlineAt,now()+WAKE_ATTEMPT_MS);
+  const timer=setTimer(()=>controller.abort(),attemptEnd-now());
+  let response;
+  try{
+   const pending=Promise.resolve(fetchImpl(health.toString(),{method:'GET',redirect:REDIRECT_MODE,cache:'no-store',
+    headers:{accept:'application/json'},signal:controller.signal})).then(value=>{
+     if(controller.signal.aborted){try{void value.body?.cancel().catch(()=>{});}catch{}}
+     return value;
+    });
+   response=await raceAbort(pending,controller.signal);wake.http=response.status;
+   if(response.status===200){
+    const raw=await readResponseBody(response,{controller,maxBytes:2048,deadlineAt:attemptEnd,now});
+    const body=JSON.parse(raw);
+    if(body?.ok===true&&body.service==='telegram-webhook'&&body.scheduler==='enabled')return;
+   }
+  }catch{
+   // A cold proxy response, connection failure, or a timed-out probe is retried.
+  }finally{controller.abort();clearTimer(timer);try{void response?.body?.cancel().catch(()=>{});}catch{}}
+  const remaining=deadlineAt-now();
+  if(remaining>0)await sleep(Math.min(remaining,WAKE_RETRY_MS));
+ }
+ throw error('wake_timeout',true);
 }
 export async function invoke(env,{fetchImpl=fetch,now=()=>Date.now(),sleep=delay,timeoutMs=TIMEOUT_MS,
  drainTimeoutMs=DRAIN_TIMEOUT_MS,setTimer=setTimeout,clearTimer=clearTimeout,signal,signImpl=signRequest,deadlineAt=Infinity,requestRoot=crypto.randomUUID()}={}) {
@@ -281,7 +314,8 @@ export async function invokeAnalytics(env,{fetchImpl=fetch,now=Date.now,signImpl
   console.log(JSON.stringify({event:'night_analytics_ok',status:200,deferred:payload.deferred===true,failed:payload.failed??0,deferred_steps:safeDeferredSteps(payload.deferredSteps)}));return {ok:true,kind:payload.kind,deferredSteps:safeDeferredSteps(payload.deferredSteps)};
  }finally{controller.abort();try{void response?.body?.cancel().catch(()=>{});}catch{}clearTimer(timer);}
 }
-export const MAX_SCHEDULED_WINDOW_MS=MAX_CONFIGURED_WINDOW_MS+55000+55000+100000;
+// The entire natural tick, including wake and retries, fits within nine minutes.
+export const MAX_SCHEDULED_WINDOW_MS=540_000;
 const deferredNames=new Set(['daily','coach','weekly','low','insight','brief_update','no_sleep','prediction','timed_energy','family_daily','family_alert','family_weekly','LIGHT','HEAVY','MEMORY']);
 function safeProgress(payload){
  const result={deferred_steps:safeDeferredSteps(payload.deferredSteps),interrupted_steps:safeDeferredSteps(payload.interruptedSteps),budget_exhausted:payload.budgetExhausted===true};
@@ -290,28 +324,42 @@ function safeProgress(payload){
  return result;
 }
 export function safeDeferredSteps(value){return Object.fromEntries(Object.entries(value??{}).filter(([k,n])=>deferredNames.has(k)&&Number.isSafeInteger(n)&&n>0));}
-export default {
- scheduled(event,env,ctx){ctx.waitUntil((async()=>{
+export async function runScheduled(event,env,options={}){
   if(![READINESS_CRON,MORNING_CRON].includes(event.cron))throw error('unsupported_cron',true);
+  const now=options.now??Date.now;
   const nonce=crypto.randomUUID(),requestRoot=Number.isSafeInteger(event.scheduledTime)?'energy_'+event.scheduledTime+'_'+nonce:nonce;
-  const started=Date.now();let syncFinished=started,syncStatus=null,companionStatus=null,extrasStatus=null,analyticsStatus=null,analyticsDuration=0,companionDuration=0,extrasDuration=0;const deferredSteps={};
+  const started=now(),deadlineAt=started+MAX_SCHEDULED_WINDOW_MS;
+  const companionEnabled=env.BRIEFING_COMPANION_ENABLED==='on',night=analyticsScheduledAt(event.scheduledTime);
+  const reserve=companionEnabled?COMPANION_HTTP_MS+EXTRAS_HTTP_MS+(night?ANALYTICS_HTTP_MS:0):0;
+  const remaining=limit=>{const ms=Math.min(limit,deadlineAt-now());if(ms<1)throw error('timeout',true);return ms;};
+  const wake={attempts:0,http:null};let ready=false,wakeDuration=0,syncDuration=0;
+  let syncStatus=null,companionStatus=null,extrasStatus=null,analyticsStatus=null,analyticsDuration=0,companionDuration=0,extrasDuration=0;
+  const deferredSteps={};
   try{
-   // Both natural schedules perform canonical SYNC. Stage 6 still requires
-   // its independent scope/mode and server-side morning-window admission.
-   const result=await invoke(env,{requestRoot});syncStatus=result.status;return result;
+   try{
+    await waitForRender(env,wake,{...options,deadlineAt:Math.min(deadlineAt,started+WAKE_TIMEOUT_MS)});
+    ready=true;
+   }finally{wakeDuration=now()-started;}
+   const at=now();
+   try{
+    const result=await invoke(env,{...options,requestRoot,deadlineAt:deadlineAt-reserve});
+    syncStatus=result.status;return result;
+   }finally{syncDuration=now()-at;}
   }finally{
-   syncFinished=Date.now();
-   if(env.BRIEFING_COMPANION_ENABLED==='on'){
-    let at=Date.now();try{const r=await invokeCompanion(env);companionStatus=200;deferredSteps.companion=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'companion_tick_failed',category:e.category??'unknown'}));}finally{companionDuration=Date.now()-at;}
-    at=Date.now();try{const r=await invokeExtras(env,{scheduledTime:event.scheduledTime,nonce});extrasStatus=200;deferredSteps.extras=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'extras_tick_failed',category:e.category??'unknown'}));}finally{extrasDuration=Date.now()-at;}
+   if(ready&&companionEnabled){
+    let at=now();try{const r=await invokeCompanion(env,{...options,timeoutMs:remaining(COMPANION_HTTP_MS)});companionStatus=200;deferredSteps.companion=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'companion_tick_failed',category:e.category??'unknown'}));}finally{companionDuration=now()-at;}
+    at=now();try{const r=await invokeExtras(env,{...options,scheduledTime:event.scheduledTime,nonce,timeoutMs:remaining(EXTRAS_HTTP_MS)});extrasStatus=200;deferredSteps.extras=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'extras_tick_failed',category:e.category??'unknown'}));}finally{extrasDuration=now()-at;}
    }
-   if(syncStatus===200&&companionStatus===200&&analyticsScheduledAt(event.scheduledTime)){
-    const at=Date.now();try{const r=await invokeAnalytics(env);analyticsStatus=200;deferredSteps.analytics=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'night_analytics_failed',category:e.category??'unknown'}));}finally{analyticsDuration=Date.now()-at;}
+   if(syncStatus===200&&companionStatus===200&&night){
+    const at=now();try{const r=await invokeAnalytics(env,{...options,timeoutMs:remaining(ANALYTICS_HTTP_MS)});analyticsStatus=200;deferredSteps.analytics=r.deferredSteps;}catch(e){console.error(JSON.stringify({event:'night_analytics_failed',category:e.category??'unknown'}));}finally{analyticsDuration=now()-at;}
    }
    console.log(JSON.stringify({event:'scheduled_tick_completed',schedule:event.cron===MORNING_CRON?'morning':'hourly',
-    sync_status:syncStatus,companion_status:companionStatus,extras_status:extrasStatus,extras_duration_ms:extrasDuration,companion_duration_ms:companionDuration,deferred_steps:deferredSteps,analytics_status:analyticsStatus,analytics_duration_ms:analyticsDuration,sync_duration_ms:syncFinished-started,total_duration_ms:Date.now()-started}));
+    wake_ready:ready,wake_status:wake.http,wake_attempts:wake.attempts,wake_duration_ms:wakeDuration,
+    sync_status:syncStatus,companion_status:companionStatus,extras_status:extrasStatus,extras_duration_ms:extrasDuration,companion_duration_ms:companionDuration,deferred_steps:deferredSteps,analytics_status:analyticsStatus,analytics_duration_ms:analyticsDuration,sync_duration_ms:syncDuration,total_duration_ms:now()-started}));
   }
- })().catch(e=>{console.error(JSON.stringify({event:'briefing_trigger_failed',category:e.category??'unknown',retryable:!e.nonRetryable}));throw e;}));},
+}
+export default {
+ scheduled(event,env,ctx){ctx.waitUntil(runScheduled(event,env).catch(e=>{console.error(JSON.stringify({event:'briefing_trigger_failed',category:e.category??'unknown',retryable:!e.nonRetryable}));throw e;}));},
  async fetch(request,env={}){
   const path=request?.url?new URL(request.url).pathname:'/';
   if([BUFFER_PATH,BUFFER_PROBE_PATH].includes(path)){

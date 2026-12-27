@@ -109,6 +109,18 @@ export async function runWeekly({
   const claiming = typeof db.claimReport === 'function';
   // claim / dedupe 的邏輯 key 一律含 userId：Alice 的 claim 不可阻塞 Bob
   const claimKey = { userId: uid, ...{ reportType: 'weekly', localDateKey: weekKey } };
+  const ambiguousResult = async ({observed = false, error} = {}) => {
+    const result = {status: 'delivery_ambiguous', weekKey, retryable: false};
+    if (error) result.error = error;
+    try {
+      result.newAmbiguity = await db.recordRun({...claimKey, status: 'AMBIGUOUS', detail: error}, {
+        observeAmbiguousAt: observed ? now.toISOString() : null,
+      });
+    } catch {
+      log.error('weekly_ambiguity_marker_failed', {});
+    }
+    return result;
+  };
   let claim = { granted: true, owner: null };
   if (claiming) {
     claim = await db.claimReport({
@@ -120,8 +132,9 @@ export async function runWeekly({
       // 與 daily 完全相同的三分法（見 daily.js）：模糊是**終局**，
       // 排程不會再自動送一次可能已經送達的週回顧。
       if (claim.ambiguous) {
-        log.error('weekly_claim_denied_ambiguous', { week_key: weekKey });
-        return { status: 'delivery_ambiguous', weekKey, retryable: false };
+        const result = await ambiguousResult({observed: true});
+        if (result.newAmbiguity !== false) log.error('weekly_claim_denied_ambiguous', { week_key: weekKey });
+        return result;
       }
       log.info('weekly_claim_denied', { week_key: weekKey, already_sent: claim.alreadySent });
       return { status: claim.alreadySent ? 'already_sent' : 'claim_busy', weekKey };
@@ -222,17 +235,9 @@ export async function runWeekly({
 
   if (delivery.result === DELIVERY_RESULT.AMBIGUOUS) {
     // 可能已經送達，證明不了 → 終局，絕不自動重送。
-    await db.recordRun({
-      userId: uid,
-      reportType: 'weekly',
-      localDateKey: weekKey,
-      status: 'AMBIGUOUS',
-      detail: delivery.error,
-    }, { throwOnError: false });
+    const result = await ambiguousResult({error: delivery.error});
     log.error('weekly_delivery_ambiguous', { week_key: weekKey, error: delivery.error });
-    return {
-      status: 'delivery_ambiguous', weekKey, error: delivery.error, retryable: false,
-    };
+    return result;
   }
 
   const sent = { messageId: delivery.messageId };

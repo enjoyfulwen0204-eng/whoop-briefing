@@ -1,8 +1,9 @@
 # Cloudflare / Render v33 recovery runbook
 
-目前正式入口：`node src/recoveryEntry.js`；Render `whoop-telegram-webhook` 為 Starter、Oregon、1 instance、Auto Deploy OFF。DB schema v33；不允許自動 migration。Stage 8 LIVE、BODY_ENERGY_PUBLICATION／ALERTS 保持 OFF。
+正式入口是 `node src/recoveryEntry.js`。Render `whoop-telegram-webhook` 位於 Oregon，使用 1 個 instance，Auto Deploy OFF。每次操作前讀回實際方案。DB schema v33，禁止自動 migration。Stage 8 LIVE、BODY_ENERGY_PUBLICATION／ALERTS 保持 OFF。
 
 - UTC Cron：`*/10 0-3 * * *`、`10 4-23 * * *`，44 次／日；兩種都做完整 SYNC。
+- 每輪先用同一個 Render 來源的 `GET /health` 喚醒服務。HTTP 200 且 `ok: true`、`service: "telegram-webhook"`、`scheduler: "enabled"` 才開始 SYNC。以 90 秒為限重試錯誤、逾時、或尚未就緒的回應。全輪上限 9 分鐘，包含喚醒和重試。不另設保活請求。
 - 順序：SYNC → companion → extras；UTC 19:10／20:10／21:10 加 analytics。companion/extras 各 45 秒、analytics 90 秒，不能把 HTTP 200 當成沒有 DEFERRED_BUDGET。
 - 配對：Render `PHASE4_RELEASE_SHA` = 實際 deploy commit；Worker `BRIEFING_RELEASE_SHA` 同值，proof 在 Render instance 計算。Discovery on、scope sync、execution mode OFF。OFF 不會關閉 SYNC。
 - GitHub workflow 已停用，secrets 已移除；不要把歷史備援當成現行 writer。
@@ -41,6 +42,19 @@
    保留 main 與原資料，不自行修改程式或金鑰。
 
 本小節的文件 commit 與執行版本分開；僅文件變更不需要重新部署。
+
+## Free 方案與無 SSH 發布驗證
+
+Free web service 沒有 SSH、Dashboard Shell 或 one-off jobs。仍採指定 SHA 發布與原時段規則。首次切換前先在 Starter 用 SSH 與下列方式比對同一版的 proof，通過自然排程驗收後再跑隔離 Free 測試。
+
+1. 保留 Auto Deploy OFF。讀回 GitHub main、Render live commit、執行中的 `git HEAD`／`RENDER_GIT_COMMIT`／`PHASE4_RELEASE_SHA`，確認都是已核准的完整 SHA。核對指定服務和上次自然 cron 結束。需要換方案時，以 Render Update Service API（或使用該 API 且不觸發 deploy 的 CLI 命令）只儲存 compute plan，讀回確認沒有新 deploy，再觸發同一完整 SHA 的指定部署。Dashboard 的 **Update compute** 會自動部署，不使用該按鈕。回 Starter 的方案是 `0.5c-512mb`，也使用相同完整 SHA。
+2. 第一次啟用時用系統隨機來源產生獨立的 32 位元組金鑰，以十六進位只保存在 macOS Keychain 的 `whoop-render-release-attestation` 項目（帳號為服務 ID）和 Render 的 `WHOOP_RELEASE_ATTESTATION_KEY`。用安全介面把值直接送入 Render，選 Save only，禁止把值帶入命令列引數、文件、報告、log、shell history 或 repo。沒有這項設定時，驗證路徑不開啟。
+3. 等指定 deploy 成為 Live。從 repo 根目錄用 Node 22 執行 `node scripts/render-release-attestation.mjs check <完整 SHA>`。此工具先確認 `/health` ready，再從 Keychain 取出金鑰簽署只用於該服務、SHA 和路徑的短效 nonce。Render 只接受無 body、有效簽章的請求，每分鐘最多四次，拒絕同一程序內的重複 nonce。跨重啟仍受 30 秒簽章時效限制。端點在內部重查三個 SHA，以同一套正式演算法計算 proof，回應標示 no-store。成功時操作工具只印確認結果與 SHA。
+4. Starter 初次雙重驗收可把現行 SSH 計算的 proof 直接管入 `node scripts/render-release-attestation.mjs compare-ssh <完整 SHA>`，比對在程序記憶體內完成。禁止加 `tee` 或讀出環境值。
+5. 要發布 Worker 時，先從已核對的 Worker 設定準備操作用 JSON。保留無關設定、既有 secret 與兩條 cron，`BRIEFING_RELEASE_SHA` 改為目標 SHA，`BRIEFING_CONFIG_PROOF` 不可出現在 JSON 中。執行 `node scripts/render-release-attestation.mjs stage-worker <完整 SHA> <操作用 JSON>`。工具直接把 Render 回傳的 proof 經 stdin 送給 Wrangler，建立含 secret 的候選版本。讀回並核對程式、設定、release pin、secret 類型及版號，再發布明確候選版號到 100%。只換 Render compute plan 且同一 SHA／proof 時，沿用已啟用的 Worker，透過下一次自然 cron 驗證兩端仍配對。
+6. 以自然 cron 驗收 SYNC／companion／extras HTTP 200 與零失敗，記錄 `wake_duration_ms`、`wake_attempts` 和三段耗時。驗收正式冷 webhook 只發送不帶正式認證及 update 的空請求，預期 401，量到的是冷入口時間。完整 callback 只在隔離環境實測。留意 OOM、重啟、送達不明、06:10 heapUsed 與工作區共享的免費時數。因 Free 導致漏送或有其他切換驗收失敗時，以同 SHA 改回 Starter。
+
+重啟或排程發送中斷時，利用 `telegram_delivery_*` 的隨機 attempt ID 核對送出、收到 HTTP headers、讀取與解析回應、確認有效回執、寫入耐久收據的先後。新紀錄只保留階段、對照用隨機 ID、耗時及限定錯誤碼。既有送達不明的去重規則照常執行。
 
 ## 歷史 V1.2 / v20–v32 參考（不適用目前 production）
 

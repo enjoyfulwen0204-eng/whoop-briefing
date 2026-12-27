@@ -9,6 +9,7 @@ import {createAccountSelfService,revokeWhoopAccess} from '../accountSelfService.
 import {createUserErasure} from '../userErasure.js';
 import {createFamilySharing} from '../familySharing.js';
 import {requireRecoveryScope} from '../recoveryPolicy.js';
+import {createReleaseAttestation,RELEASE_ATTESTATION_PATH} from '../releaseAttestation.js';
 import {createBusinessWebhookLifecycle} from '../businessWebhookLifecycle.js';
 import {createCompanionCoachContext} from '../companionCoachContext.js';
 import {createStage8PresentationSender} from '../stage8PresentationSender.js';
@@ -208,6 +209,7 @@ export function createWebhookHandler({
   processUpdate,
   secret,
   briefingEndpoint = null,
+  releaseAttestation = null,
   /**
    * WHOOP webhook 攝取（V1.2 Phase 1）。
    *
@@ -268,6 +270,11 @@ export function createWebhookHandler({
       return send(res, 200, {
         ok: true, service: 'telegram-webhook', scheduler: schedulerState,
       });
+    }
+
+    if (path === RELEASE_ATTESTATION_PATH && releaseAttestation) {
+      const result=releaseAttestation(req);
+      return send(res,result.status,result.body);
     }
 
     if ([BRIEFING_TRIGGER.PATH,CONTINUATION_PATH,MORNING_READINESS_PATH,COMPANION_PATH,ANALYTICS_PATH,EXTRAS_PATH].includes(path) && !briefingEndpoint) {
@@ -447,6 +454,7 @@ export function startWebhookBackground(lifecycle,continuation,menus){
 }
 export async function createBusinessWebhookRuntime({environment=process.env,runtimeEpoch}={}) {
  requireRecoveryScope('business');
+  const runtimeStarted=performance.now();
   // A trusted supervisor captures this opaque scope ONCE. Every primary and
   // secondary below retains it; no connection adopts a later DB registry epoch.
   const selectedEnvironment=Object.freeze({...environment});
@@ -491,6 +499,7 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
   const admissionBudget=createExecutionBudget({budgetMs:30_000});
   try { await admissionBudget.run(()=>db.admitRuntime({source:'event'})); }
   finally{admissionBudget.close();}
+  const databaseAdmitted=performance.now();
 
   const coachFor = (userId) => createCoach({
     apiKey: env.openrouterApiKey, model: env.openrouterModel, db, userId,
@@ -646,6 +655,7 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
   const canonicalHandler = createWebhookHandler({
     processUpdate: processor.processUpdate, secret, briefingEndpoint, schedulerConfigured,
     schedulerState: scheduler.state,
+    releaseAttestation:createReleaseAttestation({environment:selectedEnvironment,keys:authorityKeys,config:betaConfig}),
     whoopIngest,
     oauthCallback,
   });
@@ -658,7 +668,8 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
   },(_req,res)=>{
     if(!res.headersSent)res.writeHead(503,{'content-type':'application/json','cache-control':'no-store'});res.end('{"ok":false}');
   });
-  return Object.freeze({handler,db,closeAdmission:lifecycle.closeAdmission,waitForDrained:lifecycle.waitForDrained,dispose:lifecycle.dispose,
+  const startup=Object.freeze({admissionMs:Math.round(databaseAdmitted-runtimeStarted),setupMs:Math.round(performance.now()-databaseAdmitted)});
+  return Object.freeze({handler,db,startup,closeAdmission:lifecycle.closeAdmission,waitForDrained:lifecycle.waitForDrained,dispose:lifecycle.dispose,
     status:()=>Object.freeze({...lifecycle.status(),ownedDatabases:ownedDatabases.size}),
     startBackground:()=>{
       startWebhookBackground(lifecycle,continuation,menus);
@@ -675,6 +686,7 @@ export async function createBusinessWebhookRuntime({environment=process.env,runt
 /** Standalone compatibility entry. The supervisor calls the owned factory and
  * keeps its one existing listener; managed:true also creates no HTTP server. */
 export async function main({port=process.env.PORT,listen=true,managed=false,environment,runtimeEpoch}={}){
+  const startMs=Math.round(process.uptime()*1000);
   if(environment===undefined)loadDotEnvIfPresent();
   const runtime=await createBusinessWebhookRuntime({environment:environment??process.env,runtimeEpoch});
   if(managed)return runtime;
@@ -703,6 +715,8 @@ export async function main({port=process.env.PORT,listen=true,managed=false,envi
   });}catch(error){await shutdown('LISTEN_FAILED');throw error;}
   log.info('telegram_webhook_listening',{port:server.address()?.port??null,path:TELEGRAM_BOT.WEBHOOK_PATH});
   try{runtime.startBackground();}catch(error){await shutdown('BACKGROUND_START_FAILED');throw error;}
+  log.info('recovery_webhook_ready',{duration_ms:Math.round(process.uptime()*1000),startup_import_ms:startMs,
+    startup_admission_ms:runtime.startup.admissionMs,startup_setup_ms:runtime.startup.setupMs});
   process.on('SIGTERM',onTerm);process.on('SIGINT',onInt);
   return Object.freeze({...runtime,server,close});
 }

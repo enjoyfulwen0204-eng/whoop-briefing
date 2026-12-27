@@ -59,7 +59,7 @@ test('extras transport binds distinct path/kind and preserves sanitized skip sum
  const env={BRIEFING_ENDPOINT_URL:'https://synthetic.invalid/internal/briefing/run',BRIEFING_TRIGGER_SECRET:'x'.repeat(32),BRIEFING_RELEASE_SHA:f.request.releaseSha,BRIEFING_CONFIG_PROOF:f.request.configProof,BRIEFING_EXECUTION_MODE:'OFF',BRIEFING_COMPANION_ENABLED:'on'};
  const r=await invokeExtras(env,{scheduledTime:1794143400000,signImpl:async input=>{assert.match(input.requestId,/^energy_1794143400000_/);assert.equal(JSON.parse(input.body).requestId,input.requestId);assert.equal(input.path,EXTRAS_PATH);return 'synthetic';},fetchImpl:async(url,{body})=>{assert.equal(new URL(url).pathname,EXTRAS_PATH);assert.equal(JSON.parse(body).kind,EXTRAS_KIND);return Response.json({ok:true,kind:EXTRAS_KIND,source:'cloudflare',releaseSha:f.request.releaseSha,drainAuthorized:false,deferredSteps:{family_daily:2,private_payload:'forbidden'}});}});
  assert.deepEqual(r.deferredSteps,{family_daily:2});assert.deepEqual(logs[0].deferred_steps,{family_daily:2});assert.doesNotMatch(JSON.stringify(logs),/private_payload|forbidden/);
- assert.equal(MAX_SCHEDULED_WINDOW_MS,771000);assert.ok(MAX_SCHEDULED_WINDOW_MS<900000);
+ assert.equal(MAX_SCHEDULED_WINDOW_MS,540_000);assert.ok(MAX_SCHEDULED_WINDOW_MS<600_000);
 });
 test('night budget reports exact unstarted LIGHT/HEAVY/MEMORY units',async()=>{
  let remaining=90000;

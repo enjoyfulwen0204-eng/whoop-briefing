@@ -1,4 +1,5 @@
 import {dailyJournalCanSend} from './stage7ProactiveJournal.js';
+import {telegramDeliveryTrace,traceTelegramReceipt} from './telegramDeliveryTrace.js';
 import {inStage7QuietHours as inCompanionQuietHours} from './companionTimingPolicy.js';
 import {isStage7ProductionProvider} from './stage7TransportAuthority.js';
 import {companionEngagementBusy} from './companionEngagementGuard.js';
@@ -62,16 +63,17 @@ export function createStage7Dispatcher({core,db,companion,provider,invitations=n
    return {status:['DELIVERY_STARTED','DELIVERED','AMBIGUOUS','SUPPRESSED','FAILED_DEFINITE'].includes(row.state)?row.state:'RECONCILIATION_REQUIRED'};
   }}));
   if(started.status!=='STARTED')return started;
+  const deliveryTrace=telegramDeliveryTrace('JOURNAL_SEND');
   let state,messageId=null;
-  try{const result=await provider.send({...started.card,chatId:String(chatId)},{userId:user.id,chatId:String(chatId),deliveryId,actor:started.actor,interactionId:started.interactionId,weeklyProjectionDigest:started.weeklyProjectionDigest});if(!/^\d+$/.test(result?.messageId??''))state='AMBIGUOUS';else{state='DELIVERED';messageId=result.messageId;}}
+  try{const result=await provider.send({...started.card,chatId:String(chatId)},{userId:user.id,chatId:String(chatId),deliveryId,actor:started.actor,interactionId:started.interactionId,weeklyProjectionDigest:started.weeklyProjectionDigest},deliveryTrace);if(!/^\d+$/.test(result?.messageId??''))state='AMBIGUOUS';else{state='DELIVERED';messageId=result.messageId;}}
   catch(error){state=error?.definite===true?'FAILED_DEFINITE':'AMBIGUOUS';}
-  await transaction(async()=>{
+  await traceTelegramReceipt(deliveryTrace,()=>transaction(async()=>{
    // Settlement retains provider truth even if account/content changed after start.
    await core.assertPrivacyControl(started.actor.control);
    await client.execute({sql:"UPDATE journal_delivery_attempts SET state=?,settled_at=?,message_id=? WHERE user_id=? AND attempt_id=? AND state='DELIVERY_STARTED'",args:[state,timestamp(),messageId,user.id,started.attemptId]});
    await client.execute({sql:"UPDATE journal_prompt_deliveries SET state=?,message_id=?,revision=revision+1,updated_at=? WHERE user_id=? AND delivery_id=? AND state='DELIVERY_STARTED'",args:[state,messageId,timestamp(),user.id,deliveryId]});
    if(state==='DELIVERED'&&started.interactionId){try{await companion.interactions.bind(started.actor,started.interactionId,messageId);}catch{/* no health read or resend after lifecycle transition */}}
-  },workStepOptions('stage7.delivery.settle',[user.id,deliveryId,started.attemptId,state,messageId],{discardResult:true}));
+  },workStepOptions('stage7.delivery.settle',[user.id,deliveryId,started.attemptId,state,messageId],{discardResult:true})),state);
   if(started.questionCount)log.info('journal_daily_batch_delivery',{status:state,question_count:started.questionCount});
   return {status:state,messageId,...(started.weeklyProjectionDigest?{deliveredNow:state==='DELIVERED'}:{})};
  }

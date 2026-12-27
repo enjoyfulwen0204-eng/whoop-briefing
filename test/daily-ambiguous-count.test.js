@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runDaily} from '../src/daily.js';
+import {runWeekly} from '../src/weekly.js';
+import {completedWeeks} from '../src/time.js';
 import {reportFailureForTick} from '../src/index.js';
 import {aggregateSyncOutcome} from '../src/syncResult.js';
 import {recoveryFixture} from './round4Fixture.js';
@@ -131,4 +133,28 @@ test('a repeated daily ambiguity cannot mask another report or sync failure', ()
   assert.equal(summary({status: 'telegram_failed'}, 'COMPLETE_SUCCESS'), 'PARTIAL');
   assert.equal(summary(null, 'PARTIAL'), 'PARTIAL');
   assert.equal(summary(null, 'REQUIRED_RESOURCE_FAILED'), 'REQUIRED_RESOURCE_FAILED');
+});
+
+test('a stopped weekly delivery counts once after expiration and cannot send again', async t => {
+  const {db, args} = await fixture(t);
+  const now = new Date('2026-11-03T06:00:00Z');
+  const reportType = 'weekly';
+  const localDateKey = completedWeeks(now, args.timezone).last.key;
+  const claimKey = {userId, reportType, localDateKey, expectedLifecycleGeneration: args.expectedLifecycleGeneration};
+  const claim = await db.claimReport({...claimKey, now, ttlMs: 60_000});
+  assert.equal(claim.granted, true);
+  assert.equal(await db.authorizeReportDelivery({...claimKey, now, owner: claim.owner}), true);
+
+  const active = await runWeekly({...args, now});
+  assert.equal(active.newAmbiguity, null);
+  assert.equal(reportFailureForTick(null, active).failed, true);
+  assert.equal((await db.recentRuns(userId)).length, 0);
+
+  const expired = new Date(now.getTime() + 120_000);
+  const outcomes = await Promise.all([runWeekly({...args, now: expired}), runWeekly({...args, now: expired})]);
+  assert.deepEqual(outcomes.map(r => r.newAmbiguity).sort(), [false, true]);
+  assert.ok(outcomes.every(r => r.status === 'delivery_ambiguous' && r.retryable === false));
+  for (const result of outcomes) assert.deepEqual(reportFailureForTick(null, result), {unsafe: true, failed: result.newAmbiguity});
+  assert.equal((await db.recentRuns(userId)).filter(r => r.status === 'AMBIGUOUS').length, 1);
+  assert.equal((await db.getClaim(userId, reportType, localDateKey)).deliveryState, 'DELIVERY_STARTED');
 });

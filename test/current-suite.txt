@@ -44,6 +44,7 @@ test/stage7-preferences.test.js
 test/stage7-daily.test.js
 test/stage7-weekly.test.js
 test/stage7-weekly-automatic.test.js
+test/stage7-weekly-automatic-delivery.test.js
 test/stage7-delivery.test.js
 test/stage7-enrollment.test.js
 test/stage7-proactive-journal.test.js
@@ -54,6 +55,7 @@ test/body-energy.test.js
 test/body-energy-recovery-date.test.js
 test/body-energy-live-date.test.mjs
 test/hourly-sync-freshness.test.js
+test/render-free-readiness.test.js
 test/morning-coach-footer.test.js
 test/morning-recovery-improvements.test.js
 test/night-analytics.test.js

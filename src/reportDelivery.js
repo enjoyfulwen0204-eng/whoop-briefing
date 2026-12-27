@@ -1,4 +1,5 @@
 import {validMessageId} from './telegramAcknowledgment.js';
+import {telegramDeliveryTrace,traceTelegramReceipt} from './telegramDeliveryTrace.js';
 /**
  * 報告送出的**唯一**耐久邊界（H-01 + H-02）。
  *
@@ -156,9 +157,10 @@ export async function deliverReport({
   // -------------------------------------------------------------------------
   // 2) 外部副作用。從這一刻起「沒發生」已經不再是一個可能的答案。
   // -------------------------------------------------------------------------
+  const deliveryTrace=telegramDeliveryTrace('REPORT_SEND');
   let sent;
   try {
-    sent = await telegram.send(text,{authorize:authorizeContent});
+    sent = await telegram.send(text,{authorize:authorizeContent,deliveryTrace});
   } catch (err) {
     const outcome = classifySendOutcome(err);
 
@@ -178,9 +180,9 @@ export async function deliverReport({
     // 模糊：Telegram 可能已經把訊息交給使用者了。**終局**。
     if (fenceable && typeof db.markClaimAmbiguous === 'function') {
       try {
-        await db.markClaimAmbiguous({
+        await traceTelegramReceipt(deliveryTrace,()=>db.markClaimAmbiguous({
           ...claimKey, owner, detail: err?.sendStage ?? 'unknown', now: new Date(now()),
-        });
+        }),'AMBIGUOUS');
       } catch (markErr) {
         // 標記失敗也不可以退回可重試：狀態仍然停在 DELIVERY_STARTED，
         // 而那同樣是終局。兩條路都不會重送。
@@ -225,14 +227,14 @@ export async function deliverReport({
   }
   const messageId = sent?.messageId ?? null;
   if (!validMessageId(messageId)) {
-    if (fenceable) await db.markClaimAmbiguous({...claimKey,owner,now:new Date(now())});
+    if (fenceable) await traceTelegramReceipt(deliveryTrace,()=>db.markClaimAmbiguous({...claimKey,owner,now:new Date(now())}),'AMBIGUOUS');
     return {result:DELIVERY_RESULT.AMBIGUOUS,messageId:null,error:null,authorized:true};
   }
   if (fenceable && typeof db.markClaimSent === 'function') {
     try {
-      const marked = await db.markClaimSent({
+      const marked = await traceTelegramReceipt(deliveryTrace,()=>db.markClaimSent({
         ...claimKey, owner, messageId, now: new Date(now()),
-      });
+      }));
       // 標記不成功不代表沒送到 —— 狀態留在 DELIVERY_STARTED（終局），
       // 所以仍然不會重送。大聲記下來讓人看得到。
       if (!marked) log.warn('report_claim_mark_noop', scope);

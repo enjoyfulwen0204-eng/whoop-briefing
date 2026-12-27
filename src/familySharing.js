@@ -1,4 +1,5 @@
 import {createFamilyStore,familyConfiguration,familyIdentity,FAMILY_CLASSES,familyFail} from './familySharingStore.js';
+import {telegramDeliveryTrace,traceTelegramReceipt} from './telegramDeliveryTrace.js';
 import {createFamilyUi,familyName} from './familySharingUi.js';
 import {localDate} from './time.js';
 import {inStage7QuietHours} from './companionTimingPolicy.js';
@@ -39,9 +40,9 @@ const freshStamp=row=>row?[...familyIdentity(row),row.source_generation,row.conn
 export function createFamilySharing({db,keys,environment={},env={},now=()=>new Date(),send,bodyEnergyFactory}={}){
  if(!familyConfiguration(environment).enabled)return null;
  const store=createFamilyStore({db,keys,environment,now}),ui=createFamilyUi({store,db,keys,now});
- const transport=send??(async({chatId,reply})=>{
+ const transport=send??(async({chatId,reply},deliveryTrace)=>{
   if(env.dryRun)familyFail('FAMILY_DRY_RUN_SEND_FORBIDDEN');
-  return createTelegramApi({botToken:env.telegramBotToken,requestTimeoutMs:4000}).sendMessage(chatId,reply);
+  return createTelegramApi({botToken:env.telegramBotToken,requestTimeoutMs:4000}).sendMessage(chatId,reply,deliveryTrace);
  });
  let bodyPromise;
  const body=()=>bodyPromise??=bodyEnergyFactory?bodyEnergyFactory():createBodyEnergyRuntime({db,keys,environment,env,now}).then(r=>r.bodyEnergy);
@@ -98,12 +99,13 @@ export function createFamilySharing({db,keys,environment={},env={},now=()=>new D
    ||!sources.every(s=>{const current=final.rows.find(r=>r.id===s.id);return current&&same(freshStamp(current),freshStamp(s))&&(category==='invite'||store.allowed(final.state,final.rows,s.id,r.id,category));})
    ||!room(0)||category==='invite'&&!await ui.verify({reply,userId:r.id,chatId:r.telegram_chat_id}))return {status:'SUPPRESSED'};
   try{
-   const result=await transport({chatId:r.telegram_chat_id,reply:presentation,userId:r.id});
+   const deliveryTrace=telegramDeliveryTrace('FAMILY_SEND');
+   const result=await transport({chatId:r.telegram_chat_id,reply:presentation,userId:r.id},deliveryTrace);
    if(!Number.isSafeInteger(result?.message_id)||result.message_id<=0)familyFail('FAMILY_ACK_UNKNOWN');
-   await store.transaction('delivery-settle',[id,result.message_id],async()=>{
+   await traceTelegramReceipt(deliveryTrace,()=>store.transaction('delivery-settle',[id,result.message_id],async()=>{
     for(const member of [recipient,...sources])await db.assertAccountActive(member.id,member.lifecycle_generation);
     await store.write('delivery',id,deliveryState('DELIVERED'));
-   });
+   }));
    if(category==='invite')await ui.bind({reply,userId:r.id},result.message_id);
    return {status:'DELIVERED'};
   }catch(error){

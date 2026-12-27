@@ -1,3 +1,4 @@
+import {readyRender} from './render-health-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createStage7Development} from '../src/stage7Development.js';
@@ -57,6 +58,7 @@ test('the claimed natural SYNC recovers its admitted card before member resource
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     if(new URL(url).hostname==='synthetic.invalid'){
       const req={method:options.method,url:new URL(url).pathname,headers:options.headers};
+      if(req.url==='/health')return readyRender();
       if(req.url==='/internal/briefing/run'){
         dispatch={req,body:options.body};const malformed={...JSON.parse(dispatch.body),requestId:'p4s1_energy_'+(tick-3600000)+'_'+randomUUID()+'_sync'};
         const forged=await endpoint({...req,headers:{...req.headers,'x-briefing-request-id':malformed.requestId}},canonicalPhaseRequest(malformed));
